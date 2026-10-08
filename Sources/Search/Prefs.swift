@@ -2159,19 +2159,22 @@ final class Preferences: ObservableObject {
         // set under; before it there was only "passkeys.entitled", which a
         // build that couldn't wrote on its first run as well.
         let entitled = Preferences.entitledToPasskeys
-        passkeysPossible = entitled
+        // Without the entitlement, a browser that has it can sign (Lender):
+        // a build that can lend counts as one that can.
+        let capable = entitled || Lender.browser != nil
+        passkeysPossible = capable
         let settledFor = store.object(forKey: "passkeys.for") as? Bool
             ?? (entitled && store.bool(forKey: "passkeys.entitled") ? true : nil)
         let offers: Bool
-        if settledFor != entitled {
-            offers = entitled
-            store.set(entitled, forKey: "passkeys")
+        if settledFor != capable {
+            offers = capable
+            store.set(capable, forKey: "passkeys")
         } else {
-            offers = store.object(forKey: "passkeys") as? Bool ?? entitled
+            offers = store.object(forKey: "passkeys") as? Bool ?? capable
         }
         passkeys = offers
         FormRelay.passkeysOffered = offers
-        store.set(entitled, forKey: "passkeys.for")
+        store.set(capable, forKey: "passkeys.for")
         store.set(entitled, forKey: "passkeys.entitled")
         // A test run downloads into its own folder: ~/Downloads would have
         // macOS stop it to ask for access, with a dialog on the screen of

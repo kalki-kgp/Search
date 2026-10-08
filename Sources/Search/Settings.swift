@@ -789,7 +789,9 @@ struct SettingsPanel: View {
         case "passwords.save": return savingDetail
         case "passkeys":
             return !prefs.passkeysPossible
-                ? "Needs an Apple entitlement this build doesn't have"
+                ? "Needs an Apple entitlement this build doesn't have, or a browser like Brave that does"
+                : Passkeys.lent
+                ? "Your iCloud Keychain passkeys, signed through \(Lender.browser?.name ?? "") behind the scenes"
                 : Passkeys.access == .denied
                 ? "macOS was told no: System Settings › Privacy & Security › Passkeys"
                 : item.detail
