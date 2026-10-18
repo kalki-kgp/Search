@@ -624,11 +624,19 @@ final class Shield: ObservableObject {
         (["*albumoftheyear.org"], ".headerAd, .homePageAdSquare"),
     ]
 
+    static func networkFilter(for domain: String) -> String {
+        let escaped = domain.replacingOccurrences(of: ".", with: "\\.")
+        // WebKit's canonical HTTP URLs end the host with a port or a slash.
+        return "^https?://([^/]+\\.)?\(escaped)[:/]"
+    }
+
     private func fallback() {
         var rules: [[String: Any]] = Shield.unwanted.map { domain in
-            let escaped = domain.replacingOccurrences(of: ".", with: "\\.")
             return [
-                "trigger": ["url-filter": "^https?://([^/]+\\.)?\(escaped)", "load-type": ["third-party"]],
+                "trigger": [
+                    "url-filter": Shield.networkFilter(for: domain),
+                    "load-type": ["third-party"],
+                ],
                 "action": ["type": "block"],
             ]
         }
