@@ -61,6 +61,17 @@ PROBE = """(function(){var v=document.querySelector('video');var r=v.getBounding
 var seen=v.checkVisibility?v.checkVisibility({contentVisibilityAuto:true,opacityProperty:true,visibilityProperty:true}):true;
 return JSON.stringify({x:r.left,y:r.top,w:r.width,h:r.height,iw:innerWidth,ih:innerHeight,seen:seen,fit:getComputedStyle(v).objectFit,playing:!v.paused,clip:getComputedStyle(v).clipPath,mask:getComputedStyle(v).webkitMaskImage})})()"""
 
+# Twitch's chat column, as far as the floating video sees it: Studio mode
+# folds it away in a narrow page and never opens it again by itself.
+CHAT = """<div class="right-column"><div class="right-column__toggle-visibility">
+<button data-a-target="right-column__toggle-collapse-btn">chat</button></div></div>
+<script>
+var column=document.querySelector('.right-column');
+column.querySelector('button').onclick=function(){column.classList.toggle('right-column--collapsed')};
+addEventListener('resize',function(){if(innerWidth<920)column.classList.add('right-column--collapsed')});
+</script>"""
+CHAT_OPEN = "!!document.querySelector('.right-column:not(.right-column--collapsed)')"
+
 
 def main():
     pages = tempfile.mkdtemp(prefix="search-float-")
@@ -71,6 +82,7 @@ def main():
         if name == "video-portrait":
             page = page.replace("width=320 height=180", "width=180 height=320")
         Path(pages, f"{name}.html").write_text(page)
+    Path(pages, "twitch-chat.html").write_text(PAGE.format(name="twitch-chat", style="", video_style="") + CHAT)
     class Quiet(SimpleHTTPRequestHandler):
         def log_message(self, *args):
             pass
@@ -106,6 +118,22 @@ def main():
             after = sv.cmd({"do": "eval", "id": tab, "js": styling})["value"]
             t.ok(f"{name}: returning restores the player's styles", before == after, after)
             sv.sp("close", id=tab)
+
+        # Back in its tab, Twitch's chat is open again, as it was when the
+        # video went out: put back while the page is still the little
+        # window's size, as land does, and the page then made larger.
+        tab = sv.sp("open", url=f"{base}/twitch-chat.html")["resultID"]
+        sv.cmd({"do": "resize", "width": 1180, "height": 780, "steps": 2})
+        time.sleep(1.5)
+        sv.cmd({"do": "eval", "id": tab, "js": isolate, "world": "search"})
+        sv.cmd({"do": "resize", "width": 700, "height": 500, "steps": 2})
+        shut = sv.cmd({"do": "eval", "id": tab, "js": CHAT_OPEN})["value"]
+        sv.cmd({"do": "eval", "id": tab, "js": restore, "world": "search"})
+        sv.cmd({"do": "resize", "width": 1180, "height": 780, "steps": 2})
+        time.sleep(1.1)
+        opened = sv.cmd({"do": "eval", "id": tab, "js": CHAT_OPEN})["value"]
+        t.ok("twitch-chat: returning opens the chat folded away while floating", shut is False and opened is True, (shut, opened))
+        sv.sp("close", id=tab)
     finally:
         t.done(); sv.finish()
     sys.exit(1 if t.failed else 0)
