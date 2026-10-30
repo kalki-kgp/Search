@@ -31,7 +31,7 @@ enum Web {
         for name in [ScrollRelay.name, VeilRelay.name, FormRelay.name, ImageRelay.name, MediaKeys.name,
                      StoreRelay.name, PasskeyRelay.name, MiddleRelay.name, IconRelay.name, PopupGestureRelay.name, DuskRelay.name,
                      TranslateRelay.name, PageDrafts.name, MeetPiPRelay.name, SelectionRelay.name, YouTubeAmbient.name,
-                     CardRelay.name, ShieldRelay.name] {
+                     CardRelay.name, ShieldRelay.name, ImageTranslateRelay.name] {
             controller.removeScriptMessageHandler(forName: name, contentWorld: world)
             controller.removeScriptMessageHandler(forName: name, contentWorld: .page)
         }
@@ -521,6 +521,26 @@ final class Tab: ObservableObject, Identifiable, HandsKeysBack {
         if held != nil, let url = built?.url, url.absoluteString != "about:blank" {
             held = nil
             address = url
+        }
+        // Translating pictures stays on from page to page (TranslateImages.swift).
+        if translatesImages { built?.evaluateJavaScript(ImageTranslation.script, in: nil, in: Web.world) }
+    }
+
+    /// Translate Images in This Tab, from the page's right-click menu.
+    private(set) var translatesImages = false
+    private(set) var imageTranslation: ImageTranslation?
+
+    func translateImages(_ on: Bool) {
+        guard on != translatesImages else { return }
+        translatesImages = on
+        if on {
+            imageTranslation = ImageTranslation(tab: self)
+            if #available(macOS 15.0, *) { Translator.shared.forgetRefusals() }
+            built?.evaluateJavaScript(ImageTranslation.script, in: nil, in: Web.world)
+        } else {
+            imageTranslation?.stop()
+            imageTranslation = nil
+            built?.evaluateJavaScript(ImageTranslation.off, in: nil, in: Web.world)
         }
     }
 
@@ -1023,6 +1043,7 @@ final class Tab: ObservableObject, Identifiable, HandsKeysBack {
     private let translateRelay = TranslateRelay()
     private let passkeyRelay = PasskeyRelay()
     private let hovered = HoveredLink()
+    private let imageTranslate = ImageTranslateRelay()
     private let ears = AudioWatch()
     /// Its hidden page's timers kept at full pace while it plays (fullPace).
     private(set) var pacing = false
@@ -1391,6 +1412,8 @@ final class Tab: ObservableObject, Identifiable, HandsKeysBack {
         web.onBookmark = { [weak self] in if let self { self.onBookmark?(self) } }
         web.translating = { [weak self] in self.map { $0.translator != nil && $0.translation?.failed != true } ?? false }
         web.onTranslate = { [weak self] in self?.toggleTranslation() }
+        web.translatingImages = { [weak self] in self?.translatesImages ?? false }
+        web.onTranslateImages = { [weak self] in self.map { $0.translateImages(!$0.translatesImages) } }
         web.onImage = { [weak self] url, copy in
             guard let self else { return }
             self.onImageItem?(self, url, copy)
@@ -1470,6 +1493,8 @@ final class Tab: ObservableObject, Identifiable, HandsKeysBack {
         controller.add(middles, contentWorld: Web.world, name: MiddleRelay.name)
         controller.add(dusk, contentWorld: Web.world, name: DuskRelay.name)
         controller.add(translateRelay, contentWorld: Web.world, name: TranslateRelay.name)
+        imageTranslate.tab = self
+        controller.add(imageTranslate, contentWorld: Web.world, name: ImageTranslateRelay.name)
         controller.addScriptMessageHandler(ShieldRelay.shared, contentWorld: Web.world, name: ShieldRelay.name)
         meetPiP.tab = self
         controller.add(meetPiP, contentWorld: Web.world, name: MeetPiPRelay.name)
@@ -3183,6 +3208,8 @@ final class Tab: ObservableObject, Identifiable, HandsKeysBack {
         web.onBookmark = nil
         web.translating = nil
         web.onTranslate = nil
+        web.translatingImages = nil
+        web.onTranslateImages = nil
         web.onImage = nil
         web.pictureItems = nil
         web.onSearch = nil
@@ -3632,10 +3659,12 @@ final class PageView: WKWebView {
                 menu.cancelTracking()
             }
         }
-        // Translate Page, off unless switched on in Settings (Translate.swift).
-        if let item = translateItem() {
+        // Translate Page, off unless switched on in Settings (Translate.swift),
+        // and Translate Images in This Tab (TranslateImages.swift).
+        let translateItems = [translateItem(), translateImagesItem()].compactMap { $0 }
+        if !translateItems.isEmpty {
             menu.addItem(.separator())
-            menu.addItem(item)
+            translateItems.forEach(menu.addItem)
         }
         if let item = menu.items.first(where: { $0.identifier?.rawValue == "WKMenuItemIdentifierSearchWeb" }),
            let name = searchName?() {
@@ -3669,6 +3698,23 @@ final class PageView: WKWebView {
     }
 
     @objc private func translatePage(_ item: NSMenuItem) { onTranslate?() }
+
+    /// Translate Images in This Tab, ticked while it is on: the words in
+    /// the tab's pictures, read and translated on this Mac, from here on.
+    /// Web pages only, macOS 15 and later.
+    func translateImagesItem() -> NSMenuItem? {
+        guard #available(macOS 15.0, *), let on = translatingImages?(),
+              ["http", "https"].contains(url?.scheme?.lowercased() ?? "") else { return nil }
+        let item = NSMenuItem(title: "Translate Images in This Tab", action: #selector(translateImages(_:)), keyEquivalent: "")
+        item.target = self
+        item.state = on ? .on : .off
+        item.toolTip = "Translates the writing in this tab's pictures as they come into view, on every page until turned off"
+        return item
+    }
+
+    @objc private func translateImages(_ item: NSMenuItem) { onTranslateImages?() }
+    var translatingImages: (() -> Bool)?
+    var onTranslateImages: (() -> Void)?
     /// Whether the page is translated, and Translate Page / Show Original.
     var translating: (() -> Bool)?
     var onTranslate: (() -> Void)?
