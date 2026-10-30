@@ -918,6 +918,9 @@ final class Tab: ObservableObject, Identifiable, HandsKeysBack {
     /// its icon's corner, gone once it moves on, goes idle or disconnects.
     @Published var agentWorking = false
 
+    /// What `./bench early` asked to run first on this tab's next documents.
+    var benchEarly: String?
+
     /// A script reading this page through the bench (see, read, seek, text):
     /// the tab shows the bench's flask while it does and for a few seconds
     /// after, so a page of yours is never read without your seeing it.
@@ -1668,6 +1671,10 @@ final class Tab: ObservableObject, Identifiable, HandsKeysBack {
         func add(_ source: String, _ time: WKUserScriptInjectionTime, mainFrameOnly: Bool, in world: WKContentWorld,
                  line: UInt = #line) {
             scripts.append(Armed.script(source, time, mainFrameOnly: mainFrameOnly, in: world, line: line))
+        }
+        // A bench tab's `early` script, ahead of everything, the blocker's too.
+        if let benchEarly {
+            scripts.append(WKUserScript(source: benchEarly, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page))
         }
         add(PopupGestureRelay.script, .atDocumentStart, mainFrameOnly: false, in: Web.world)
         add(ScrollRelay.script, .atDocumentEnd, mainFrameOnly: true, in: Web.world)

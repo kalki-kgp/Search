@@ -1109,6 +1109,16 @@ final class Bench {
                 }
             } }
 
+        case "early":
+            // A script for every document this bench tab loads from now on,
+            // in the page's world, before any of the page's or the blocker's:
+            // the only way to see what a page does while it starts. Nothing
+            // for the tab means none. The bench's own tabs only.
+            guard let tab = find(request, in: browser), tab.bench || Store.testing else { answer(missing(request)); return }
+            let js = request["js"] as? String ?? ""
+            tab.benchEarly = js.isEmpty ? nil : js
+            answer(["ok": true])
+
         case "watch", "until":
             // An expression read again every so often, in the page: `watch`
             // answers with each change and when it came, `until` as soon as
