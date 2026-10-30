@@ -3091,7 +3091,7 @@ private struct SideRow: View, Equatable {
                                 .accessibilityHidden(true)
                         }
                     }
-                    if tab.bench, !tab.agent {
+                    if (tab.bench && !tab.agent) || tab.agentLooking {
                         // A script's tab, not yours.
                         Image(systemName: "flask")
                             .font(.system(size: 9))
