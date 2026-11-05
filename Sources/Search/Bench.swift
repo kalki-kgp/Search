@@ -8166,7 +8166,26 @@ final class Bench {
             // The icon it wears, as one averaged colour: enough to tell a
             // test's plain squares apart. "" for none.
             "icon": tab.icon.map(Bench.colour) ?? "",
+            // That process's memory, in MB, as macOS counts it.
+            "memoryMB": tab.built
+                .flatMap { $0.value(forKey: "_webProcessIdentifier") as? Int }
+                .flatMap(Bench.footprint)
+                .map { Int($0 / 1_048_576) } ?? 0,
+            // What keeps it awake right now, if anything (Sleep.swift).
+            "awakeBecause": browser?.awake(because: tab) ?? "",
         ]
+    }
+
+    /// A process's memory as Activity Monitor counts it (its physical
+    /// footprint), or nil for one that has gone.
+    static func footprint(_ pid: Int) -> Double? {
+        var info = rusage_info_v4()
+        let result = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
+                proc_pid_rusage(Int32(pid), RUSAGE_INFO_V4, $0)
+            }
+        }
+        return result == 0 ? Double(info.ri_phys_footprint) : nil
     }
 
     private static func colour(_ image: NSImage) -> String {
