@@ -1180,30 +1180,16 @@ final class Bench {
             // events — trusted, as a hand's is — where `click` only runs
             // element.click() in the page, which a password manager, for one,
             // is right to ignore. `text=Sign in` picks a button or link by its
-            // words. "little": true, in the newest small window's page. Only
-            // on a SEARCH_PROBE run.
-            guard Store.testing else { answer(["error": "tap only works on a --test run — it would click in your page"]); return }
+            // words. "little": true, in the newest small window's page. The
+            // bench's own tabs only (find), or anything on a SEARCH_PROBE
+            // run: a bench tab is never the page you are using.
             guard let tab = page(request, in: browser), let selector = request["selector"] as? String else { answer(missing(request)); return }
             house(tab)
-            let view = tab.web
-            view.evaluateJavaScript(Bench.locate(selector), in: nil, in: Bench.world(for: selector)) { result in
-                MainActor.assumeIsolated {
-                    let value = try? result.get()
-                    guard let point = value as? [Double], point.count == 2, view.window != nil else {
-                        answer(["error": (value as? String) ?? "nothing matches \(selector)"])
-                        return
-                    }
-                    // Held while clicking: "shift", "cmd", "opt".
-                    var held: NSEvent.ModifierFlags = []
-                    for name in request["mods"] as? [String] ?? [] {
-                        if name == "shift" { held.insert(.shift) }
-                        if name == "cmd" { held.insert(.command) }
-                        if name == "opt" { held.insert(.option) }
-                    }
-                    // "button": "middle" clicks with the middle button.
-                    let middle = request["button"] as? String == "middle"
-                    PageHands.click(view, at: point, held: held, middle: middle)
-                    answer(["ok": true, "at": point.map { Int($0) }])
+            snap(tab, selector) {
+                // "button": "middle" clicks with the middle button.
+                self.tap(tab, selector, mods: request["mods"] as? [String] ?? [], middle: request["button"] as? String == "middle") { error, point in
+                    if let error { answer(["error": error]); return }
+                    self.after(tab) { brief in answer(["ok": true, "at": point, "after": brief]) }
                 }
             }
 
@@ -1214,34 +1200,100 @@ final class Bench {
                 return
             }
             house(tab)
-            let text = request["text"] as? String ?? ""
-            tab.web.evaluateJavaScript(Bench.act(verb, selector: selector, text: text), in: nil, in: Bench.world(for: selector)) { result in
-                switch result {
-                case .success(let value):
-                    let said = (value as? String) ?? "?"
-                    guard said == "ok" else { answer(["error": said]); return }
-                    // And what it did, a moment later: where the page is,
-                    // what needs attention, what changed — the look an
-                    // agent would otherwise spend a call on.
-                    // A click that loads a page is let finish first, three
-                    // seconds at most, so what is said is about where it went.
-                    let web = tab.web
-                    @MainActor func settled(_ left: Int) {
-                        if web.isLoading, left > 0 {
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { settled(left - 1) }
-                            return
-                        }
-                        guard let brief = Bench.outline(["mode": "brief", "last": self.looks[tab.id] ?? NSNull()]) else { answer(["ok": true]); return }
-                        web.evaluateJavaScript(brief, in: nil, in: Web.world) { [weak self] after in
-                            let got = (try? after.get()) as? [String: Any] ?? [:]
-                            if let look = got["look"] { self?.remember(look, for: tab) }
-                            answer(["ok": true, "after": got["text"] as? String ?? ""])
+            act(verb, tab, selector, text: request["text"] as? String ?? "", answer)
+
+        case "pick":
+            // A checkbox or radio by the question it answers and the words of
+            // its answer (Outline/outline.js, pick), then clicked — or tapped,
+            // for a page that ignores a script's click. One already chosen is
+            // left as it is: a second click would undo a checkbox.
+            guard let tab = find(request, in: browser) else { answer(missing(request)); return }
+            guard let words = request["answer"] as? String, !words.isEmpty else { answer(["error": "pick needs the words of an answer"]); return }
+            house(tab)
+            var options: [String: Any] = ["mode": "pick", "answer": words]
+            if let asked = request["question"] as? String { options["question"] = asked }
+            guard let script = Bench.outline(options) else { answer(["error": "Outline/outline.js is missing from this build"]); return }
+            Bench.pastBlank(tab.web) { tab.web.evaluateJavaScript(script, in: nil, in: Web.world) { result in
+                let got = (try? result.get()) as? [String: Any] ?? [:]
+                guard got["text"] as? String == "ok", let at = got["at"] as? String else {
+                    answer(["error": got["text"] as? String ?? "nothing to pick"])
+                    return
+                }
+                let said = got["said"] as? String ?? at
+                if got["already"] as? Bool == true { answer(["ok": true, "after": "\(at) \(said): already chosen"]); return }
+                let told: ([String: Any]) -> Void = { reply in
+                    guard reply["error"] == nil else { answer(reply); return }
+                    var reply = reply
+                    reply["after"] = "\(at) \(said)\n" + (reply["after"] as? String ?? "")
+                    answer(reply)
+                }
+                if request["tap"] as? Bool == true {
+                    self.snap(tab, at) {
+                        self.tap(tab, at, mods: []) { error, point in
+                            if let error { told(["error": error]); return }
+                            self.after(tab) { brief in told(["ok": true, "after": brief]) }
                         }
                     }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { settled(26) }
-                case .failure(let error): answer(["error": error.localizedDescription])
+                } else {
+                    self.act("click", tab, at, text: "", told)
+                }
+            } }
+
+        case "upload":
+            // Files for the chooser a button opens: the button is tapped, as a
+            // hand would, and the chooser it asks for is answered with these
+            // files instead of a panel (Dialogs: runOpenPanelWith). Files the
+            // command names, on this Mac, for the bench's own tabs only.
+            guard let tab = find(request, in: browser), let selector = request["selector"] as? String else { answer(missing(request)); return }
+            let paths = request["paths"] as? [String] ?? []
+            guard !paths.isEmpty else { answer(["error": "upload needs a file"]); return }
+            var files: [URL] = []
+            for path in paths {
+                var folder: ObjCBool = false
+                guard path.hasPrefix("/"), FileManager.default.fileExists(atPath: path, isDirectory: &folder), !folder.boolValue else {
+                    answer(["error": "no file at \(path)"])
+                    return
+                }
+                files.append(URL(fileURLWithPath: path).standardizedFileURL)
+            }
+            house(tab)
+            let key = ObjectIdentifier(tab.web)
+            Bench.files[key] = files
+            snap(tab, selector) {
+                // An <input type=file> the page keeps out of sight has nowhere
+                // to tap: it is clicked from the page, which WebKit lets open
+                // a chooser for a script that isn't the page's own.
+                self.tap(tab, selector, mods: []) { error, _ in
+                    if error != nil {
+                        tab.web.evaluateJavaScript(Bench.act("click", selector: selector, text: ""), in: nil, in: Bench.world(for: selector)) { _ in }
+                    }
+                    var left = 50
+                    @MainActor func chosen() {
+                        if Bench.files[key] == nil {
+                            self.after(tab) { brief in
+                                answer(["ok": true, "after": "chose " + files.map(\.lastPathComponent).joined(separator: ", ") + "\n" + brief])
+                            }
+                            return
+                        }
+                        left -= 1
+                        guard left > 0 else {
+                            Bench.files[key] = nil
+                            answer(["error": "no file chooser opened from \(selector)" + (error.map { " (\($0))" } ?? "") + ": aim at the button that opens it"])
+                            return
+                        }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { chosen() }
+                    }
+                    chosen()
                 }
             }
+
+        case "show":
+            // A bench tab brought to the front of its window, to be watched:
+            // asked for by name, so the window is taken over only when that
+            // is what is wanted. The bench's own tabs only.
+            guard let tab = find(request, in: browser) else { answer(missing(request)); return }
+            browser.select(tab)
+            answer(describe(tab))
 
         case "towindow":
             // A tab to another window, as its menu's Move to Window does: to
@@ -8407,6 +8459,86 @@ final class Bench {
     /// Where an element's middle is, in the page's own points, scrolled
     /// into view first. A selector, or `text=…` for a button or link by its
     /// words.
+    /// Files `upload` has for the next chooser a bench tab's page opens,
+    /// by its view. Taken by Dialogs' runOpenPanelWith, once.
+    static var files: [ObjectIdentifier: [URL]] = [:]
+
+    /// The element's state and every button's, kept in Search's world as an
+    /// action starts, for brief to say what it changed.
+    private func snap(_ tab: Tab, _ selector: String, then go: @escaping @MainActor () -> Void) {
+        guard let script = Bench.outline(["mode": "snap", "selector": selector]) else { go(); return }
+        tab.web.evaluateJavaScript(script, in: nil, in: Web.world) { _ in MainActor.assumeIsolated { go() } }
+    }
+
+    /// click, type or submit by script, then what it did.
+    private func act(_ verb: String, _ tab: Tab, _ selector: String, text: String, _ answer: @escaping ([String: Any]) -> Void) {
+        snap(tab, selector) {
+            tab.web.evaluateJavaScript(Bench.act(verb, selector: selector, text: text), in: nil, in: Bench.world(for: selector)) { result in
+                switch result {
+                case .success(let value):
+                    let said = (value as? String) ?? "?"
+                    guard said == "ok" else { answer(["error": said]); return }
+                    self.after(tab) { brief in answer(["ok": true, "after": brief]) }
+                case .failure(let error): answer(["error": error.localizedDescription])
+                }
+            }
+        }
+    }
+
+    /// What an action did, a moment later: where the page is, what needs
+    /// attention, what changed, and the effect on what was acted on — the
+    /// look an agent would otherwise spend a call on. A click that loads a
+    /// page is let finish first, three seconds at most, so what is said is
+    /// about where it went.
+    private func after(_ tab: Tab, _ done: @escaping (String) -> Void) {
+        let web = tab.web
+        @MainActor func settled(_ left: Int) {
+            if web.isLoading, left > 0 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { settled(left - 1) }
+                return
+            }
+            guard let brief = Bench.outline(["mode": "brief", "last": self.looks[tab.id] ?? NSNull()]) else { done(""); return }
+            web.evaluateJavaScript(brief, in: nil, in: Web.world) { after in
+                let got = (try? after.get()) as? [String: Any] ?? [:]
+                if let look = got["look"] { self.remember(look, for: tab) }
+                done(got["text"] as? String ?? "")
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { settled(26) }
+    }
+
+    /// Mouse down and up at the middle of the element, as the view gets
+    /// them from a hand.
+    /// A real click at an element, as `tap` makes it: found by `locate`,
+    /// then pressed and let go at its middle by PageHands, which takes the
+    /// page's zoom into account. `done` has what went wrong, or the point.
+    private func tap(_ tab: Tab, _ selector: String, mods: [String], middle: Bool = false,
+                     _ done: @escaping @MainActor (String?, [Int]) -> Void) {
+        let view = tab.web
+        view.evaluateJavaScript(Bench.locate(selector), in: nil, in: Bench.world(for: selector)) { result in
+            MainActor.assumeIsolated {
+                let value = try? result.get()
+                guard let point = value as? [Double], point.count == 2 else {
+                    done((value as? String) ?? "nothing matches \(selector)", [])
+                    return
+                }
+                guard view.window != nil else { done("that tab has no window to click in", []); return }
+                // Held while clicking: "shift", "cmd", "opt".
+                var held: NSEvent.ModifierFlags = []
+                for name in mods {
+                    if name == "shift" { held.insert(.shift) }
+                    if name == "cmd" { held.insert(.command) }
+                    if name == "opt" { held.insert(.option) }
+                }
+                guard PageHands.click(view, at: point, held: held, middle: middle) else {
+                    done("that tab has no window to click in", [])
+                    return
+                }
+                done(nil, point.map { Int($0) })
+            }
+        }
+    }
+
     private static func locate(_ selector: String) -> String {
         let sel = (try? JSONSerialization.data(withJSONObject: [selector])).flatMap { String(data: $0, encoding: .utf8) }.map { String($0.dropFirst().dropLast()) } ?? "\"\""
         return """
@@ -8426,6 +8558,7 @@ final class Bench {
           if (!el) return null;
           el.scrollIntoView({ block: 'center', inline: 'nearest' });
           var r = el.getBoundingClientRect();
+          if (r.width < 1 || r.height < 1) return 'no box to tap: ' + s + ' takes no room on the page';
           return [r.left + r.width / 2, r.top + r.height / 2];
         })()
         """

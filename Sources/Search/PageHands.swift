@@ -738,7 +738,18 @@ struct SwitchMark {
         var asked = query
         asked[kSecReturnAttributes as String] = true
         let status = SecItemCopyMatching(asked as CFDictionary, nil)
-        return status == errSecSuccess || status == errSecMissingEntitlement
+        // Reading says "not found" where writing says "missing
+        // entitlement" (a copy signed here, without a team): no mark could
+        // ever be found, so none is asked for.
+        return status == errSecSuccess || status == errSecMissingEntitlement || (status == errSecItemNotFound && !SwitchMark.canKeep)
+    }
+
+    /// Whether this copy has a keychain access group to keep a mark in:
+    /// an application identifier from Search's provisioning profile.
+    private static var canKeep: Bool {
+        guard let task = SecTaskCreateFromSelf(nil) else { return false }
+        return SecTaskCopyValueForEntitlement(task, "com.apple.application-identifier" as CFString, nil) != nil
+            || SecTaskCopyValueForEntitlement(task, "keychain-access-groups" as CFString, nil) != nil
     }
 
     func grant() {
