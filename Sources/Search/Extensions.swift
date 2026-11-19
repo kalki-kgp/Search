@@ -210,6 +210,7 @@ final class Extensions: NSObject, ObservableObject {
         // WebKit makes for a worker got a pool of its own, started cold on
         // the main thread as the worker woke, the window stuck meanwhile.
         views.processPool = Web.pool
+        MainActor.assumeIsolated { Relay.fit(Store.websites) }
         // The same user agent as the web tabs, to the letter. WebKit gives
         // workers the user agent of the last page that loaded and, when it
         // differs, stops the running workers to apply it — and extension
