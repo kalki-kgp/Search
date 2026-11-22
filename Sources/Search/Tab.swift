@@ -4521,6 +4521,37 @@ final class PageView: WKWebView {
         super.scrollWheel(with: event)
     }
 
+    /// A new swipe, by fingers or by the right button: whatever the last
+    /// one left behind is cleared.
+    private func begin() {
+        sideways = 0
+        gatheredX = 0
+        gatheredY = 0
+        axis = nil
+        free = nil
+        asked = nil
+        spent = false
+        refused = false
+        afterScroll = false
+        peak = 0
+        armedNow = false
+        listening = false
+        showing = false
+        swipeNewTab = false
+        holding?.cancel()
+        holding = nil
+        stops = nil
+        items = []
+        // A disc still on its way out belongs to the last gesture. It is
+        // already invisible; it is only taken off the stage so the next
+        // one arrives fresh rather than fading back in.
+        pulls += 1
+        if going {
+            going = false
+            onPull?(nil)
+        }
+    }
+
     override func scrollWheel(with event: NSEvent) {
         onTouch?()
         if WheelGlide.on, stops == nil, glider.take(event) { return }
@@ -4548,32 +4579,10 @@ final class PageView: WKWebView {
 
         switch event.phase {
         case .mayBegin, .began:
-            sideways = 0
-            gatheredX = 0
-            gatheredY = 0
-            axis = nil
-            free = nil
-            asked = nil
-            spent = false
+            begin()
             refused = lastTaken.map { Date().timeIntervalSince($0) < 0.15 } ?? false
             afterScroll = scrolledDown.map { Date().timeIntervalSince($0) < PageView.scrollingOn } ?? false
-            peak = 0
-            armedNow = false
-            listening = false
-            showing = false
             swipeNewTab = event.modifierFlags.contains(.command)
-            holding?.cancel()
-            holding = nil
-            stops = nil
-            items = []
-            // A disc still on its way out belongs to the last gesture. It is
-            // already invisible; it is only taken off the stage so the next
-            // one arrives fresh rather than fading back in.
-            pulls += 1
-            if going {
-                going = false
-                onPull?(nil)
-            }
         case .changed:
             guard !spent else { return }
             if axis == nil {
@@ -4657,22 +4666,9 @@ final class PageView: WKWebView {
         onTouch?()
         rightDown = event
         byMouse = true
-        sideways = 0
-        axis = nil
+        begin()
+        // No page to ask: the mouse is free to go either way at once.
         free = true
-        asked = nil
-        spent = false
-        armedNow = false
-        showing = false
-        holding?.cancel()
-        holding = nil
-        stops = nil
-        items = []
-        pulls += 1
-        if going {
-            going = false
-            onPull?(nil)
-        }
     }
 
     override func rightMouseDragged(with event: NSEvent) {
