@@ -1250,7 +1250,7 @@ private struct TabPill: View, Equatable {
                         .modifier(SleepMoon(visible: tab.showsSleepMoon))
                         .overlay(alignment: .bottomTrailing) { AgentMark(tab: tab) }
                 }
-                if (tab.bench && !tab.agent) || tab.agentLooking {
+                if (tab.bench && !tab.agent) || tab.agentDrives || tab.agentLooking {
                     // A script's tab, not yours.
                     Image(systemName: "flask")
                         .font(.system(size: 9))
@@ -2386,6 +2386,13 @@ struct TabMenu: View {
         // Something typed asks first (idea 1654).
         Button("Put to Sleep") { browser.sleepByHand(tab) }
         .disabled(browser.awake(because: tab, byHand: true) != nil)
+        // Only while the bench is on: given by hand, a tab at a time, and
+        // taken back here (Tab.agentDrives).
+        if browser.prefs.bench, !tab.bench, !tab.agent, !tab.shy {
+            Divider()
+            Toggle("Let Agent Drive This Tab", isOn: Binding(get: { tab.agentDrives }, set: { tab.letAgentDrive($0) }))
+                .disabled(!tab.agentDrives && !tab.canBeDriven)
+        }
         Divider()
         if browser.putsAway(tab) {
             // A grouped tab's page: put away, as its minus does, or closed
