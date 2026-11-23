@@ -4181,11 +4181,6 @@ final class PageView: WKWebView {
         super.mouseEntered(with: event)
     }
 
-    override func rightMouseDown(with event: NSEvent) {
-        if underCover(event, press: true) { return }
-        super.rightMouseDown(with: event)
-    }
-
     /// The side buttons a mouse has for back and forward — button 3 and 4.
     /// No standard hands out that numbering; it's the X11 button order
     /// (0 left, 1 right, 2 middle, 3 back, 4 forward) that most mouse
@@ -4663,6 +4658,8 @@ final class PageView: WKWebView {
     private static let still: CGFloat = 6
 
     override func rightMouseDown(with event: NSEvent) {
+        // Under the column or a peek, the press is theirs (underCover).
+        if underCover(event, press: true) { return }
         onTouch?()
         rightDown = event
         byMouse = true
