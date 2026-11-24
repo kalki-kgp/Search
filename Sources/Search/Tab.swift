@@ -1791,6 +1791,9 @@ final class Tab: ObservableObject, Identifiable {
         forgetDevices()
         guard let web = built else { return }
         built = nil
+        // A process too busy to hear the view go would outlive it (from
+        // upstream b601de0e, #1264).
+        Stuck.watch(web)
         Passkeys.shared.forget(web)
         let controller = web.configuration.userContentController
         Web.release(controller)
