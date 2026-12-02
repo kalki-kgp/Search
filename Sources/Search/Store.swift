@@ -75,6 +75,26 @@ enum Store {
         Unlisted.set("_setResourceLoadStatisticsEnabled:", on: store, to: !keepsSignIns)
     }
 
+    /// Something done to a page through Search's own controls on its behalf
+    /// — the floating video's play, pause and skip, the tab's speaker, ⇧⌘M —
+    /// counted as using the site, as a click on the page is. Tracking
+    /// prevention wipes a site it counts as a tracker once nobody has used
+    /// it for 30 days, and youtube.com, framed on every other site, is one:
+    /// someone who only ever watched, pausing from outside the page, was
+    /// signed out every few weeks. A script run in the page never counts, so
+    /// it is told through a name outside the public framework, the one
+    /// Safari's own testing uses. Only while tracking prevention is on
+    /// (from upstream 32e3c13f).
+    @MainActor static func interacted(with web: WKWebView) {
+        guard !keepsSignIns, let url = web.url else { return }
+        let store = web.configuration.websiteDataStore
+        let log = NSSelectorFromString("_logUserInteraction:completionHandler:")
+        guard ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.host() != nil,
+              store.responds(to: log) else { return }
+        typealias Log = @convention(c) (AnyObject, Selector, NSURL, @escaping @convention(block) () -> Void) -> Void
+        unsafeBitCast(store.method(for: log), to: Log.self)(store, log, url as NSURL, {})
+    }
+
     /// Off, the store's cookie policy is Always too: left as it was, it took
     /// cookies only from the page's own site, and a site framed in another —
     /// a Kaltura video in a Brightspace course — still got none. WebKit keeps

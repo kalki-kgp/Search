@@ -1801,6 +1801,7 @@ final class Browser: NSObject, ObservableObject {
                   let tab = self.tabs.first(where: { $0.id == id })
             else { return }
             tab.web.evaluateInSearch(Isolate.skip(seconds))
+            Store.interacted(with: tab.web)
         }
         floater.onProgress = { [weak self] answer in
             guard let self, let id = self.floating,
@@ -1821,6 +1822,7 @@ final class Browser: NSObject, ObservableObject {
                   let tab = self.tabs.first(where: { $0.id == id })
             else { return }
             let web = tab.web
+            Store.interacted(with: web)
             // The video itself, where there was no player to tell.
             let direct = {
                 web.evaluateInSearch(Isolate.toggle) { playing in

@@ -998,6 +998,7 @@ final class Tab: ObservableObject, Identifiable {
     /// WebKit has nothing to ask, the media itself is stopped as before.
     func pausePlayback(then done: ((Bool) -> Void)? = nil) {
         let web = web
+        Store.interacted(with: web)
         Playback.ask(web, Playback.pause) { asked in
             if !asked { web.pauseAllMediaPlayback() }
             done?(asked)
@@ -1005,6 +1006,7 @@ final class Tab: ObservableObject, Identifiable {
     }
 
     func resumePlayback(then done: ((Bool) -> Void)? = nil) {
+        Store.interacted(with: web)
         let web = web
         Playback.ask(web, Playback.play) { asked in
             if !asked {
