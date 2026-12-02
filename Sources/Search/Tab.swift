@@ -781,7 +781,9 @@ final class Tab: ObservableObject, Identifiable {
     /// view built to wake it, so it opens exactly where this one was left.
     private var memory: Any?
     /// The last picture of that page, compressed, for the moment it wakes.
-    private var picture: Data?
+    /// Kept in a file, so the hundreds a long run leaves cost the app none
+    /// of its memory (see KeptPicture).
+    private var picture: KeptPicture?
     /// That picture, over the stage while the page is rebuilt underneath it:
     /// coming back to a tab that slept starts from what you left, not white.
     @Published private(set) var cover: NSImage?
@@ -1368,7 +1370,8 @@ final class Tab: ObservableObject, Identifiable {
     func sleep(picture: Data?) {
         guard let url = address, let built else { return }
         memory = built.interactionState
-        self.picture = picture
+        // A private tab's stays in memory: nothing of one is written down.
+        self.picture = picture.map { KeptPicture($0, inMemory: shy) }
         pending = url
         stale = false
         pull = nil
@@ -1528,7 +1531,7 @@ final class Tab: ObservableObject, Identifiable {
     func preview(width: CGFloat, _ done: @escaping (NSImage?) -> Void) {
         if let picture {
             DispatchQueue.global(qos: .userInitiated).async {
-                let source = CGImageSourceCreateWithData(picture as CFData, nil)
+                let source = picture.bytes.flatMap { CGImageSourceCreateWithData($0 as CFData, nil) }
                 let options = [
                     kCGImageSourceCreateThumbnailFromImageAlways: true,
                     kCGImageSourceThumbnailMaxPixelSize: Int(width * 2)
@@ -1729,7 +1732,7 @@ final class Tab: ObservableObject, Identifiable {
         memory = nil
         placing = place
         place = nil
-        if let picture, let image = NSImage(data: picture) {
+        if let picture = picture?.bytes, let image = NSImage(data: picture) {
             cover = image
             // Whatever happens to the page, the picture doesn't outstay it.
             uncover(after: 4)
