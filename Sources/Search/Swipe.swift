@@ -99,7 +99,22 @@ enum Swipe {
         window.webkit.messageHandlers.officeScroll.postMessage({ side: t ? 'taken' : 'free' });
       }
 
-      window.addEventListener('wheel', function (e) {
+      // Listened for only while a sideways swipe is going on: armed by the
+      // app as a gesture turns out to be sideways (PageView.armSwipe), let
+      // go two seconds after the last. A wheel listener, even a passive
+      // one, has WebKit send every wheel event to the page's main thread,
+      // hit-test it and hand it out, on every scroll of every page (from
+      // upstream bda2edfa).
+      var armed = false, rest = 0;
+      window.__officeSwipeArm = function () {
+        if (!armed) { armed = true; window.addEventListener('wheel', onWheel, { passive: true, capture: true }); }
+        clearTimeout(rest);
+        rest = setTimeout(function () {
+          armed = false;
+          window.removeEventListener('wheel', onWheel, { passive: true, capture: true });
+        }, 2000);
+      };
+      function onWheel(e) {
         if (Math.abs(e.deltaX) <= Math.abs(e.deltaY)) return;
         if (taken(e)) return say(true);
         // A whiteboard or a map pans with its own wheel handler and nothing
@@ -107,7 +122,7 @@ enum Swipe {
         // as Safari and Chrome read it; it can only be seen once every
         // handler has run, and this one runs first.
         setTimeout(function () { say(e.defaultPrevented); }, 0);
-      }, { passive: true, capture: true });
+      }
     })();
     """
 }

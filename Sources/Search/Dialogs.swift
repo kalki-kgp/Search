@@ -264,10 +264,25 @@ extension Browser {
             completionHandler(.performDefaultHandling, nil)
             return
         }
-        if SecTrustEvaluateWithError(trust, nil) {
-            completionHandler(.performDefaultHandling, nil)
-            return
+        // Checked away from the main thread: the check may go to the network
+        // (a missing intermediate, revocation) and wait on trustd, and a page
+        // like Gmail or YouTube opens dozens of connections as it loads, each
+        // one asking. On the main thread every wait was the window's (from
+        // upstream dd1ae5ff).
+        Dialogs.evaluate(trust) { [weak self] trusted in
+            if trusted { return completionHandler(.performDefaultHandling, nil) }
+            guard let self else { return completionHandler(.cancelAuthenticationChallenge, nil) }
+            self.untrusted(webView, challenge, trust, completionHandler)
         }
+    }
+
+    /// A certificate the system doesn't hold up (see `trust`).
+    private func untrusted(
+        _ webView: WKWebView,
+        _ challenge: URLAuthenticationChallenge,
+        _ trust: SecTrust,
+        _ completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
         let host = challenge.protectionSpace.host.lowercased()
         if Dialogs.isLoopback(host) || Dialogs.excused.contains(host) {
             completionHandler(.useCredential, URLCredential(trust: trust))
@@ -384,6 +399,22 @@ extension Browser {
 enum Dialogs {
     /// Sites with bad certificates that were accepted, for this launch only.
     static var excused = Set<String>()
+
+    /// Where a site's certificate is checked: never the main thread, which
+    /// Apple's own documentation warns against, since the check can wait on
+    /// the network.
+    private static let trustQueue = DispatchQueue(label: "Search.trust", qos: .userInitiated, attributes: .concurrent)
+
+    /// Whether the system trusts `trust`, checked on `trustQueue`, answered
+    /// on the main thread.
+    static func evaluate(_ trust: SecTrust, then answer: @escaping @MainActor (Bool) -> Void) {
+        nonisolated(unsafe) let trust = trust
+        nonisolated(unsafe) let answer = answer
+        trustQueue.async {
+            let trusted = SecTrustEvaluateWithError(trust, nil)
+            DispatchQueue.main.async { MainActor.assumeIsolated { answer(trusted) } }
+        }
+    }
 
     static func alert(from frame: WKFrameInfo, saying message: String) -> NSAlert {
         let alert = NSAlert()
