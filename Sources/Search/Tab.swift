@@ -1351,7 +1351,7 @@ final class Tab: ObservableObject, Identifiable {
         // that would never answer, and the second waited for it until you
         // gave up and reloaded by hand. Only tearing the view down ends the
         // page; the next wake() builds a fresh one, and a fresh one boots.
-        discard()
+        discard(closing: true)
     }
 
     /// Nobody has looked at this page for a while. Its view goes, as with a
@@ -1804,14 +1804,16 @@ final class Tab: ObservableObject, Identifiable {
         onSignIn = nil
         onField = nil
         onCredentials = nil
-        discard()
+        discard(closing: true)
     }
 
     /// The view and everything listening to it, gone — timers, video,
     /// sockets, and the document WebKit would otherwise keep in its
     /// back-forward cache. The tab keeps its address; `web` builds again the
     /// next time anyone asks for it.
-    private func discard() {
+    /// `closing`: the tab is closed or put down for good, nothing of its
+    /// page wanted any more, and the page is closed at once (see the end).
+    private func discard(closing: Bool = false) {
         watch = []
         // The page still loading goes with its view, and what said so goes
         // first: its stopLoading below is heard by no one. Left set, a pin
@@ -1854,7 +1856,13 @@ final class Tab: ObservableObject, Identifiable {
         // ends (one too stuck to hear is ended by WebKit ten seconds later),
         // and whatever still waits on the page hears it is gone and lets the
         // view go. One freed by then went the usual way, untouched.
-        Web.close(web, ifHeldFor: Web.heldGrace)
+        //
+        // A tab closed has nothing to wait for, and its page is closed now,
+        // as Safari closes a tab's. Left to whatever let go of the view
+        // last, that could be WebKit itself in the middle of drawing, and
+        // Search crashed in WebKit's display link (⌘W over tabs still
+        // loading; from upstream aa726777, #1863).
+        if closing { Web.close(web) } else { Web.close(web, ifHeldFor: Web.heldGrace) }
     }
 
     /// Applies the tab's volume level to every media element, including
