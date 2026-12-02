@@ -2092,7 +2092,7 @@ final class Browser: NSObject, ObservableObject {
                 pinned.removeAll { $0 === found }
                 tab = found
             } else {
-                tab = Tab(configuration: Web.configuration(space: space))
+                tab = Tab(space: space)
                 prepare(tab)
                 tab.restore(url: URL(string: def.home) ?? URL(string: "about:blank")!, title: def.title, name: def.name)
             }
@@ -2282,7 +2282,7 @@ final class Browser: NSObject, ObservableObject {
     /// off, the folders stay opened out. Groups are never turned on here.
     private func takeAsleep(_ items: [(item: ArcSidebar.Item, folder: String?)], into space: UUID) -> Int {
         func asleep(_ item: ArcSidebar.Item) -> Tab {
-            let tab = Tab(configuration: Web.configuration(space: space))
+            let tab = Tab(space: space)
             prepare(tab)
             tab.restore(url: item.url, title: item.title)
             return tab
@@ -3883,7 +3883,7 @@ final class Browser: NSObject, ObservableObject {
             // wherever it had been taken since.
             let home = Browser.home(of: entry, at: saved)
             let url = prefs.pinsGoHome ? home ?? saved : saved
-            let tab = Tab(configuration: Web.configuration(space: space))
+            let tab = Tab(space: space)
             prepare(tab)
             tab.restore(url: url, title: url == saved ? entry.title : url.host ?? "", name: entry.name)
             tab.pin = entry.pin
