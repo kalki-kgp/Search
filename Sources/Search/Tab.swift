@@ -1266,9 +1266,15 @@ final class Tab: ObservableObject, Identifiable {
         // Not before Shield's lists are in, at launch (see Shield.whenReady).
         loadGeneration &+= 1
         let token = loadGeneration
-        Shield.shared.whenReady { [weak self] in
-            guard let self, self.loadGeneration == token else { return }
-            self.web.open(url)
+        // And not before its store's session cookies of the last run are
+        // back, or brought back after its network process ended while it
+        // slept (SessionCookies.beforeLoad, from upstream e4e41ea6).
+        let store = web.configuration.websiteDataStore
+        SessionCookies.beforeLoad(in: store) {
+            Shield.shared.whenReady { [weak self] in
+                guard let self, self.loadGeneration == token else { return }
+                self.web.open(url)
+            }
         }
     }
 
@@ -1579,8 +1585,11 @@ final class Tab: ObservableObject, Identifiable {
         loadGeneration &+= 1
         let token = loadGeneration, view = web
         // Not before Shield's lists are in, at launch (see Shield.whenReady).
-        Shield.shared.whenReady { [weak self] in
-            self?.continueLoadAndVerify(url, state: state, view: view, token: token, waited: false)
+        // And not before its store's session cookies are back (see above).
+        SessionCookies.beforeLoad(in: view.configuration.websiteDataStore) {
+            Shield.shared.whenReady { [weak self] in
+                self?.continueLoadAndVerify(url, state: state, view: view, token: token, waited: false)
+            }
         }
     }
 

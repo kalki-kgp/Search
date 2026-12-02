@@ -1100,7 +1100,9 @@ final class Browser: NSObject, ObservableObject {
     func clearSites() {
         let types = WKWebsiteDataStore.allWebsiteDataTypes()
         for space in spaces {
-            Spaces.store(for: space.id).removeData(ofTypes: types, modifiedSince: .distantPast) {}
+            let store = Spaces.store(for: space.id)
+            SessionCookies.forget(store)
+            store.removeData(ofTypes: types, modifiedSince: .distantPast) { SessionCookies.forgotten(store) }
         }
         announce("Signed out of everything")
     }
@@ -4757,6 +4759,7 @@ extension Browser: WKNavigationDelegate, WKUIDelegate {
     }
 
     func webView(_ webView: WKWebView, didReceiveServerRedirectForProvisionalNavigation navigation: WKNavigation!) {
+        SessionCookies.activity(in: webView.configuration.websiteDataStore)
         guard let navigation, let tab = tab(for: webView) else { return }
         let redirect = tab.extensionReturn.redirected(navigation, to: webView.url)
         guard let redirect, #available(macOS 15.4, *),
@@ -5338,6 +5341,7 @@ extension Browser: WKNavigationDelegate, WKUIDelegate {
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        SessionCookies.activity(in: webView.configuration.websiteDataStore)
         guard let tab = tab(for: webView) else {
             // A page that arrived in a tab of another space, a link's still
             // loading as you went there: the tab's page is this one all the
@@ -5375,6 +5379,7 @@ extension Browser: WKNavigationDelegate, WKUIDelegate {
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        SessionCookies.pageFinished(in: webView.configuration.websiteDataStore)
         // A page with nothing to lay out never has a first frame. Done is
         // done, and it is shown.
         (webView as? PageView)?.showFirstFrame()

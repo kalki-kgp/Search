@@ -81,6 +81,9 @@ enum Store {
     /// the policy with the store, so it is set back when the switch is on, and
     /// at launch for every store, which an earlier run may have left at Always.
     @MainActor static func followCookies(_ store: WKWebsiteDataStore) {
+        // Its session cookies from the last run, before the first page is
+        // loaded into it (SessionCookies.swift, from upstream c4e1b0d5).
+        SessionCookies.keep(store)
         let jar = store.httpCookieStore
         let policy = NSSelectorFromString("_setCookieAcceptPolicy:completionHandler:")
         guard jar.responds(to: policy) else { return }

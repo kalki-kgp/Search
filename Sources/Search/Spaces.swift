@@ -131,6 +131,8 @@ enum Spaces {
         // The space's downloads would have kept its store, and asked with
         // its cookies again: they go with it.
         Browsers.acting.forgetDownloads(of: store)
+        // Its saved session cookies go with it (SessionCookies.swift).
+        SessionCookies.forget(identifier: id)
         let everything = WKWebsiteDataStore.allWebsiteDataTypes()
         store.removeData(ofTypes: everything, modifiedSince: .distantPast) {}
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
