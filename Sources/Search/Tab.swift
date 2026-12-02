@@ -1,3 +1,4 @@
+import Combine
 import ImageIO
 import SwiftUI
 import WebKit
@@ -760,6 +761,9 @@ final class Tab: ObservableObject, Identifiable {
     /// When you last looked at it. The summon lists pages by this, because
     /// what you were just reading is what you are most likely to want back.
     private(set) var touched = Date()
+    /// What the window it is in listens to in it (Browser.prepare): it goes
+    /// with the tab.
+    var subscriptions = Set<AnyCancellable>()
 
     /// What was typed into this blank tab's field and not sent, kept while
     /// another tab is in front: the field is one for every tab. Only ever in

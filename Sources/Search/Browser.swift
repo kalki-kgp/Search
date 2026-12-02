@@ -4137,6 +4137,12 @@ final class Browser: NSObject, ObservableObject {
 
     func prepare(_ tab: Tab) {
         tab.delegate = self
+        // What this window listens to in the tab goes with the tab, not with
+        // the window: kept in the window's own set, every tab closed left its
+        // sinks behind, and a tab moved to another window went on being heard
+        // by the first. A tab prepared again listens once (from upstream
+        // 05d846f2, #1702).
+        tab.subscriptions.removeAll()
         // With two pages up, the keys going to the other one — Tab walked
         // past the last field of this one — make it the focused page, so the
         // outline, ⌘L and the site card follow what is being typed into.
@@ -4233,7 +4239,7 @@ final class Browser: NSObject, ObservableObject {
         tab.$address
             .dropFirst()
             .sink { [weak self] _ in self?.rememberSession() }
-            .store(in: &bag)
+            .store(in: &tab.subscriptions)
 
         tab.$title
             .dropFirst()
@@ -4241,7 +4247,7 @@ final class Browser: NSObject, ObservableObject {
                 guard let tab, !tab.shy, let url = tab.address else { return }
                 self?.history.retitle(url, title)
             }
-            .store(in: &bag)
+            .store(in: &tab.subscriptions)
     }
 
     /// Put the cursor back in the field, from wherever asked.
