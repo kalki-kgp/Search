@@ -103,7 +103,14 @@ enum Spaces {
     @MainActor static var sharing: Set<UUID> = []
 
     @MainActor static func store(for id: UUID) -> WKWebsiteDataStore {
-        if id == Space.firstID || sharing.contains(id) { return Store.websites }
+        if id == Space.firstID || sharing.contains(id) {
+            // The first space's store is WebKit's default, never made here:
+            // its session cookies are kept from its first use (once; see
+            // SessionCookies.keep).
+            let store = Store.websites
+            SessionCookies.keep(store)
+            return store
+        }
         if let made = stores[id] { return made }
         let made = WKWebsiteDataStore(forIdentifier: id)
         if Store.keepsSignIns { Store.followSignIns(made) } else { Store.followCookies(made) }
