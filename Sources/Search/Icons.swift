@@ -18,7 +18,17 @@ final class Favicons {
     /// that host can put it on at once.
     var arrived: ((String, NSImage) -> Void)?
 
-    private var memory: [String: NSImage] = [:]
+    /// Drawn icons, up to 16 MB: past that the least used go and are read
+    /// from disk again when asked. A plain dictionary kept every icon of the
+    /// session for good (from upstream d2977272, #1078).
+    private let memory: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.totalCostLimit = 16 * 1024 * 1024
+        return cache
+    }()
+    /// A private tab's icons have no file on disk to come back from, so they
+    /// stay here, out of the cache's reach.
+    private var shyImages: [String: NSImage] = [:]
     private var busy: Set<String> = []
     private var missing: Set<String> = []
     /// Keys with no file on disk, as far as `known` has looked.
@@ -78,7 +88,8 @@ final class Favicons {
     }
 
     private func known(_ key: String) -> NSImage? {
-        if let hit = memory[key] { return hit }
+        if let hit = memory.object(forKey: key as NSString) { return hit }
+        if let hit = shyImages[key] { return hit }
         // A host with no icon on disk is looked for there once, not on every
         // line of every list that shows it: the History panel asked for two
         // thousand of them each time it drew. One that arrives later goes
@@ -88,8 +99,14 @@ final class Favicons {
             absent.insert(key)
             return nil
         }
-        memory[key] = image
+        remember(image, as: key)
         return image
+    }
+
+    private func remember(_ image: NSImage, as key: String) {
+        let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        let cost = cg.map { $0.bytesPerRow * $0.height } ?? 128 * 128 * 8
+        memory.setObject(image, forKey: key as NSString, cost: cost)
     }
 
     private static func fresh(_ key: String) -> Bool {
@@ -113,7 +130,7 @@ final class Favicons {
     /// kept as if the site had handed it over, unless one is already here.
     func adopt(_ data: Data, for host: String) async {
         guard cached(host) == nil, let image = await Favicons.square(data) else { return }
-        memory[host] = image
+        remember(image, as: host)
         Favicons.keep(image, for: host)
         arrived?(host, image)
     }
@@ -171,8 +188,11 @@ final class Favicons {
             config.timeoutIntervalForRequest = 8
             return config
         }())
+        // A session left open kept its cache and connections for good, one
+        // per icon fetched (from upstream d2977272).
+        defer { session.invalidateAndCancel() }
         for candidate in candidates {
-            guard let (data, response) = try? await session.data(from: candidate),
+            guard let (data, response) = try? await Favicons.readIcon(candidate, session: session),
                   (response as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true,
                   data.count > 60, data.count < 2_000_000
             else { continue }
@@ -184,7 +204,7 @@ final class Favicons {
                 decoded = await Favicons.square(png)
             }
             guard let image = decoded else { continue }
-            memory[key] = image
+            if shy { shyImages[key] = image } else { remember(image, as: key) }
             absent.remove(key)
             if !shy { Favicons.keep(image, for: key) }
             arrived?(host, image)
@@ -248,6 +268,22 @@ final class Favicons {
             out.unlockFocus()
             return out
         }.value
+    }
+
+    /// The icon's bytes, up to 2 MB: an answer bigger than that stops
+    /// downloading there rather than filling memory first (from upstream
+    /// d2977272).
+    nonisolated static func readIcon(_ url: URL, session: URLSession) async throws -> (Data, URLResponse) {
+        let (bytes, response) = try await session.bytes(from: url)
+        defer { bytes.task.cancel() }
+        let limit = 2_000_000
+        guard response.expectedContentLength < limit else { return (Data(), response) }
+        var data = Data()
+        for try await byte in bytes {
+            data.append(byte)
+            if data.count >= limit { return (Data(), response) }
+        }
+        return (data, response)
     }
 
     private static func keep(_ image: NSImage, for key: String) {
