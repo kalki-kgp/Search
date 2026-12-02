@@ -58,11 +58,29 @@ extension Browser {
         for tab in idle { self.sleep(tab) }
     }
 
+    /// Why a pin stays awake: always in the space on screen; in one you
+    /// aren't in, only while its site may send notifications, which a page
+    /// asleep couldn't. Five spaces of five pins was twenty-five pages that
+    /// never let go (from upstream cab73557, #569).
+    private func pinKept(_ tab: Tab) -> String? {
+        guard parked.values.contains(where: { $0.tabs.contains { $0 === tab } }) else { return "pinned" }
+        return mayNotify(tab) ? "pinned, and its site may send notifications" : nil
+    }
+
+    /// Whether the site on the tab is allowed to send notifications (see
+    /// Notifications.swift): answered yes, with notifications on in Settings.
+    func mayNotify(_ tab: Tab) -> Bool {
+        guard prefs.siteNotifications, !tab.shy, let url = tab.address,
+              let scheme = url.scheme, let host = url.host(), !host.isEmpty else { return false }
+        let site = Browser.origin(scheme, host, url.port ?? 0)
+        return Store.settings.object(forKey: SiteNotifications.key(site)) as? Bool == true
+    }
+
     /// Why a tab has to stay awake — nil when nothing keeps it. The clock is
     /// the caller's business; this is everything else.
     func awake(because tab: Tab) -> String? {
         if visibleTabIDs.contains(tab.id) { return "on screen" }
-        if tab.pin != nil { return "pinned" }
+        if tab.pin != nil, let kept = pinKept(tab) { return kept }
         if tab.bench { return "a bench tab" }
         if tab.isBlank { return "blank" }
         if tab.asleep { return "already asleep" }
