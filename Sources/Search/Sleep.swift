@@ -58,12 +58,36 @@ extension Browser {
         for tab in idle { self.sleep(tab) }
     }
 
+    /// The last window closed with the app running (Browsers.closing):
+    /// nothing is on screen any more, so every tab the rules here let go
+    /// sleeps now rather than later, as Safari and Chrome close theirs. The
+    /// tabs stay, with their history, place and picture, for the window
+    /// that comes back (see `shut`). One playing sound, on a call,
+    /// downloading or holding something typed stays awake. A page still
+    /// loading is looked at once more a little later (from upstream 5a026ba3).
+    func sleepShut(again: Bool = true) {
+        guard prefs.sleepsTabs, shut else { return }
+        var loading = false
+        for tab in tabs + parkedTabs {
+            if awake(because: tab) == "still loading" { loading = true }
+            sleep(tab)
+        }
+        guard again, loading else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in self?.sleepShut(again: false) }
+    }
+
+    /// The window back after `sleepShut`: the tabs it shows wake, the others
+    /// wait to be looked at, as after a launch.
+    func wakeShown() {
+        for tab in tabs where visibleTabIDs.contains(tab.id) { _ = tab.wake() }
+    }
+
     /// Why a pin stays awake: always in the space on screen; in one you
     /// aren't in, only while its site may send notifications, which a page
     /// asleep couldn't. Five spaces of five pins was twenty-five pages that
     /// never let go (from upstream cab73557, #569).
     private func pinKept(_ tab: Tab) -> String? {
-        guard parked.values.contains(where: { $0.tabs.contains { $0 === tab } }) else { return "pinned" }
+        guard shut || parked.values.contains(where: { $0.tabs.contains { $0 === tab } }) else { return "pinned" }
         return mayNotify(tab) ? "pinned, and its site may send notifications" : nil
     }
 
@@ -79,7 +103,8 @@ extension Browser {
     /// Why a tab has to stay awake — nil when nothing keeps it. The clock is
     /// the caller's business; this is everything else.
     func awake(because tab: Tab) -> String? {
-        if visibleTabIDs.contains(tab.id) { return "on screen" }
+        // With the last window closed (`shut`) nothing is on screen.
+        if !shut, visibleTabIDs.contains(tab.id) { return "on screen" }
         if tab.pin != nil, let kept = pinKept(tab) { return kept }
         if tab.bench { return "a bench tab" }
         if tab.isBlank { return "blank" }

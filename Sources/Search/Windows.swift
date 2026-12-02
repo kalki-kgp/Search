@@ -253,6 +253,9 @@ enum Browsers {
             browser.shut = true
             browser.flushSession()
             save(now: true)
+            // Its pages sleep, as Safari and Chrome close theirs: the tabs
+            // are there when it comes back, the one in front woken.
+            browser.sleepShut()
             return
         }
         retire(browser)
