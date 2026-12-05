@@ -484,6 +484,7 @@ final class Bench {
             if let open = request["open"] as? [String] { options["open"] = open }
             if let depth = request["depth"] as? Int { options["depth"] = depth }
             if let chars = request["chars"] as? Int { options["chars"] = chars }
+            if request["all"] as? Bool == true { options["all"] = true }
             if verb == "seek", (options["want"] as? String ?? "").isEmpty { answer(["error": "seek needs words to look for"]); return }
             options["last"] = looks[tab.id] ?? NSNull()
             guard let script = Bench.outline(options) else { answer(["error": "Outline/outline.js is missing from this build"]); return }
@@ -574,8 +575,39 @@ final class Bench {
             house(tab)
             snap(tab, selector) {
                 self.tap(tab, selector, mods: request["mods"] as? [String] ?? []) { error, point in
-                    if let error { answer(["error": error]); return }
-                    self.after(tab) { brief in answer(["ok": true, "at": point, "after": brief]) }
+                    if let error { answer(Bench.refusal(error)); return }
+                    self.after(tab, how: "tap") { brief in answer(["ok": true, "how": "tap", "at": point, "after": brief]) }
+                }
+            }
+
+        case "hover":
+            // The pointer over an element, as a hand moves it there: a menu
+            // or card that opens on hover, then what it changed. The bench's
+            // tabs and those given to it.
+            guard let tab = find(request, in: browser), let selector = request["selector"] as? String else { answer(missing(request)); return }
+            house(tab)
+            snap(tab, selector) {
+                self.hover(tab, selector) { error, point in
+                    if let error { answer(Bench.refusal(error)); return }
+                    self.after(tab, how: "hover by script events") { brief in answer(["ok": true, "how": "hover by script events", "at": point, "after": brief]) }
+                }
+            }
+
+        case "scroll":
+            // The page, or the box that scrolls around an element, moved — or
+            // an element brought into view — then what came: rows a list
+            // loaded, sections that appeared. The bench's tabs and those
+            // given to it.
+            guard let tab = find(request, in: browser) else { answer(missing(request)); return }
+            let selector = request["selector"] as? String ?? ""
+            let how = request["how"] as? String ?? (selector.isEmpty ? "down" : "into")
+            house(tab)
+            snap(tab, selector) {
+                tab.web.evaluateJavaScript(Bench.scroll(selector, how: how), in: nil, in: Bench.world(for: selector)) { result in
+                    let got = (try? result.get()) as? [String: Any] ?? [:]
+                    if let error = got["error"] as? String { answer(Bench.refusal(error)); return }
+                    let said = got["said"] as? String ?? ""
+                    self.after(tab, how: "scroll") { brief in answer(["ok": true, "how": "scroll", "after": said + "\n" + brief]) }
                 }
             }
 
@@ -616,8 +648,8 @@ final class Bench {
                 if request["tap"] as? Bool == true {
                     self.snap(tab, at) {
                         self.tap(tab, at, mods: []) { error, point in
-                            if let error { told(["error": error]); return }
-                            self.after(tab) { brief in told(["ok": true, "after": brief]) }
+                            if let error { told(Bench.refusal(error)); return }
+                            self.after(tab, how: "tap") { brief in told(["ok": true, "how": "tap", "after": brief]) }
                         }
                     }
                 } else {
@@ -656,7 +688,7 @@ final class Bench {
                     var left = 50
                     @MainActor func chosen() {
                         if Bench.files[key] == nil {
-                            self.after(tab) { brief in
+                            self.after(tab, how: "tap") { brief in
                                 answer(["ok": true, "after": "chose " + files.map(\.lastPathComponent).joined(separator: ", ") + "\n" + brief])
                             }
                             return
@@ -2705,7 +2737,7 @@ final class Bench {
 
         default:
             answer(["error": "unknown command “\(verb)”", "commands": [
-                "tabs", "open", "drive", "strict", "go", "close", "wait", "sleep", "select", "text", "agent", "eval", "click", "type", "submit", "shot", "probe", "key", "resize", "hit", "film", "float", "window", "pages", "picture", "pdf", "place", "group", "tospace", "field", "bookmark", "menu", "keyeq", "fill", "pin", "middle", "windows", "quit", "towindow", "news", "pull", "space", "split", "strip", "column", "fold", "consent", "update", "site", "little", "ui", "import", "import-preview", "import-file", "import-file-start", "import-file-status", "import-file-cancel", "accounts", "find", "answer", "visible", "ai", "notifications", "see", "read", "seek", "early", "watch", "until", "tap", "pick", "upload", "show",
+                "tabs", "open", "drive", "strict", "go", "close", "wait", "sleep", "select", "text", "agent", "eval", "click", "type", "submit", "shot", "probe", "key", "resize", "hit", "film", "float", "window", "pages", "picture", "pdf", "place", "group", "tospace", "field", "bookmark", "menu", "keyeq", "fill", "pin", "middle", "windows", "quit", "towindow", "news", "pull", "space", "split", "strip", "column", "fold", "consent", "update", "site", "little", "ui", "import", "import-preview", "import-file", "import-file-start", "import-file-status", "import-file-cancel", "accounts", "find", "answer", "visible", "ai", "notifications", "see", "read", "seek", "early", "watch", "until", "tap", "hover", "scroll", "pick", "upload", "show",
             ]])
         }
     }
@@ -3485,51 +3517,106 @@ final class Bench {
     static var files: [ObjectIdentifier: [URL]] = [:]
 
     /// The element's state and every button's, kept in Search's world as an
-    /// action starts, for brief to say what it changed.
+    /// action starts, for brief to say what it changed; and a mark left on
+    /// the document, for `after` to tell when another has taken its place.
     private func snap(_ tab: Tab, _ selector: String, then go: @escaping @MainActor () -> Void) {
-        guard let script = Bench.outline(["mode": "snap", "selector": selector]) else { go(); return }
+        let mark = UUID().uuidString
+        marks[tab.id] = mark
+        guard let script = Bench.outline(["mode": "snap", "selector": selector, "mark": mark]) else { go(); return }
         tab.web.evaluateJavaScript(script, in: nil, in: Web.world) { _ in MainActor.assumeIsolated { go() } }
     }
+    private var marks: [UUID: String] = [:]
 
-    /// click, type or submit by script, then what it did.
+    /// click, type or submit by script, then what it did. The answer says it
+    /// was a script's (`how`): a page may treat that otherwise than a hand.
     private func act(_ verb: String, _ tab: Tab, _ selector: String, text: String, _ answer: @escaping ([String: Any]) -> Void) {
+        let how = ["click": "script click", "type": "typed by script", "submit": "submitted by script"][verb] ?? verb
         snap(tab, selector) {
             tab.web.evaluateJavaScript(Bench.act(verb, selector: selector, text: text), in: nil, in: Bench.world(for: selector)) { result in
                 switch result {
                 case .success(let value):
                     let said = (value as? String) ?? "?"
-                    guard said == "ok" else { answer(["error": said]); return }
-                    self.after(tab) { brief in answer(["ok": true, "after": brief]) }
+                    guard said == "ok" else { answer(Bench.refusal(said)); return }
+                    self.after(tab, how: how) { brief in answer(["ok": true, "how": how, "after": brief]) }
                 case .failure(let error): answer(["error": error.localizedDescription])
                 }
             }
         }
     }
 
-    /// What an action did, a moment later: where the page is, what needs
-    /// attention, what changed, and the effect on what was acted on — the
-    /// look an agent would otherwise spend a call on. A click that loads a
-    /// page is let finish first, three seconds at most, so what is said is
-    /// about where it went.
-    private func after(_ tab: Tab, _ done: @escaping (String) -> Void) {
+    /// An action's refusal, with what kind it is for a script to go by:
+    /// `blocked` (there, but not to be acted on now), `stale` (gone since
+    /// see), `unsupported` (not something this command does).
+    static func refusal(_ said: String) -> [String: Any] {
+        var reply: [String: Any] = ["error": said]
+        if said.hasPrefix("blocked:") { reply["status"] = "blocked" }
+        else if said.hasSuffix("run see again") { reply["status"] = "stale" }
+        else if said.hasPrefix("type fills in text") { reply["status"] = "unsupported" }
+        return reply
+    }
+
+    /// What an action did, once the page has settled: where the page is,
+    /// what needs attention, what changed, and the effect on what was acted
+    /// on — the look an agent would otherwise spend a call on. Settled is
+    /// the page's words and elements the same two readings running, 60 ms
+    /// apart; a click that goes to another page waits for that page to be
+    /// there to read (parsed, not every picture in), three seconds at most.
+    private func after(_ tab: Tab, how: String? = nil, _ done: @escaping (String) -> Void) {
         let web = tab.web
-        @MainActor func settled(_ left: Int) {
-            if web.isLoading, left > 0 {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { settled(left - 1) }
-                return
-            }
-            guard let brief = Bench.outline(["mode": "brief", "last": self.looks[tab.id] ?? NSNull()]) else { done(""); return }
+        let mark = marks.removeValue(forKey: tab.id)
+        let start = Date()
+        var last = "", calm = 0, away = false
+        @MainActor func brief() {
+            var options: [String: Any] = ["mode": "brief", "last": self.looks[tab.id] ?? NSNull()]
+            if let how { options["how"] = how }
+            guard let brief = Bench.outline(options) else { done(""); return }
             web.evaluateJavaScript(brief, in: nil, in: Web.world) { after in
                 let got = (try? after.get()) as? [String: Any] ?? [:]
                 if let look = got["look"] { self.remember(look, for: tab) }
                 done(got["text"] as? String ?? "")
             }
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { settled(26) }
+        @MainActor func poll() {
+            let spent = Date().timeIntervalSince(start)
+            web.evaluateJavaScript(Bench.settle(mark), in: nil, in: Web.world) { result in
+                MainActor.assumeIsolated {
+                    let got = (try? result.get()) as? [String: Any]
+                    // Still the document the action started on.
+                    let here = got?["here"] as? Bool ?? (mark == nil)
+                    let ready = (got?["ready"] as? String ?? "loading") != "loading"
+                    let sig = got?["sig"] as? String ?? ""
+                    if web.isLoading || !here { away = true }
+                    let arrived = !away || (!here && ready) || (!web.isLoading && got != nil)
+                    if arrived {
+                        calm = sig == last && !sig.isEmpty ? calm + 1 : 0
+                        last = sig
+                        if calm >= 1 { brief(); return }
+                    } else {
+                        calm = 0
+                        last = ""
+                    }
+                    if spent > (away ? 3 : 1) { brief(); return }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { poll() }
+                }
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { poll() }
     }
 
-    /// Mouse down and up at the middle of the element, as the view gets
-    /// them from a hand.
+    private static func settle(_ mark: String?) -> String {
+        let m = JS.literal(mark ?? "")
+        return """
+        (function () {
+          var b = document.body;
+          return { here: window.__benchMark === \(m), ready: document.readyState,
+                   sig: b ? b.getElementsByTagName('*').length + ':' + b.textContent.length : '' };
+        })()
+        """
+    }
+
+    /// Mouse down and up on the element, as the view gets them from a hand —
+    /// at a point of it nothing else covers (locate), so a press that would
+    /// land on a cookie banner is refused rather than said to be done.
     private func tap(_ tab: Tab, _ selector: String, mods: [String], _ done: @escaping @MainActor (String?, [Int]) -> Void) {
         let view = tab.web
         view.evaluateJavaScript(Bench.locate(selector), in: nil, in: Bench.world(for: selector)) { result in
@@ -3563,6 +3650,66 @@ final class Bench {
         }
     }
 
+    /// The pointer over the element: for menus and cards that open on hover.
+    /// By the page's own pointer and mouse events (over, enter on it and
+    /// everything around it, move), from a script: a real move never reaches
+    /// a bench tab's page, WebKit keeping moves from a page whose window
+    /// isn't active, so what opens on a script's events opens, and a menu
+    /// drawn by CSS :hover alone does not — which the answer says.
+    private func hover(_ tab: Tab, _ selector: String, _ done: @escaping @MainActor (String?, [Int]) -> Void) {
+        tab.web.evaluateJavaScript(Bench.hoverScript(selector), in: nil, in: Bench.world(for: selector)) { result in
+            MainActor.assumeIsolated {
+                let value = try? result.get()
+                guard let point = value as? [Double], point.count == 2 else {
+                    done((value as? String) ?? "nothing matches \(selector)", [])
+                    return
+                }
+                done(nil, point.map { Int($0) })
+            }
+        }
+    }
+
+    private static func hoverScript(_ selector: String) -> String {
+        let sel = JS.literal(selector)
+        return """
+        (function () {
+          var s = \(sel), el = null;
+          if (s[0] === '@') {
+            el = (window.__benchSeen || [])[+s.slice(1)] || null;
+            if (!el || !el.isConnected) return 'no ' + s + ' on the page now: run see again';
+          } else if (s.indexOf('text=') === 0) {
+            var want = s.slice(5).trim().toLowerCase();
+            el = Array.prototype.find.call(document.querySelectorAll('button, a, [role=button], [role=menuitem]'), function (e) {
+              return ((e.innerText || e.value || '').trim().toLowerCase()) === want;
+            }) || null;
+          } else {
+            el = document.querySelector(s);
+          }
+          if (!el) return 'nothing matches ' + s;
+          el.scrollIntoView({ block: 'center', inline: 'nearest' });
+          var r = el.getBoundingClientRect();
+          if (r.width < 1 || r.height < 1) return 'no box to hover: ' + s + ' takes no room on the page';
+          var win = el.ownerDocument.defaultView || window, x = r.left + r.width / 2, y = r.top + r.height / 2;
+          var chain = [];
+          for (var e = el; e; e = e.parentElement || (e.getRootNode && e.getRootNode().host) || null) chain.unshift(e);
+          function at(bubbles) { return { bubbles: bubbles, cancelable: true, composed: true, clientX: x, clientY: y, view: win, pointerType: 'mouse', isPrimary: true }; }
+          el.dispatchEvent(new win.PointerEvent('pointerover', at(true)));
+          chain.forEach(function (c) { c.dispatchEvent(new win.PointerEvent('pointerenter', at(false))); });
+          el.dispatchEvent(new win.MouseEvent('mouseover', at(true)));
+          chain.forEach(function (c) { c.dispatchEvent(new win.MouseEvent('mouseenter', at(false))); });
+          el.dispatchEvent(new win.PointerEvent('pointermove', at(true)));
+          el.dispatchEvent(new win.MouseEvent('mousemove', at(true)));
+          return [x, y];
+        })()
+        """
+    }
+
+    /// Where to press an element, in the page's own points: scrolled into
+    /// view, then a point of it that is really it — asked of the page at that
+    /// point (elementFromPoint), out through every shadow root and frame it
+    /// is in, a frame's place on the page added on the way. The middle
+    /// first, then four points around it. Covered at all of them, disabled,
+    /// or with no box: said, and nothing pressed.
     private static func locate(_ selector: String) -> String {
         let sel = JS.literal(selector)
         return """
@@ -3580,10 +3727,59 @@ final class Bench {
             el = document.querySelector(s);
           }
           if (!el) return null;
+          if (el.matches && el.matches(':disabled')) return 'blocked: ' + s + ' is disabled';
           el.scrollIntoView({ block: 'center', inline: 'nearest' });
           var r = el.getBoundingClientRect();
           if (r.width < 1 || r.height < 1) return 'no box to tap: ' + s + ' takes no room on the page';
-          return [r.left + r.width / 2, r.top + r.height / 2];
+          // Each frame it is in, brought into view in the page around it.
+          for (var w = el.ownerDocument.defaultView; w && w.frameElement; w = w.frameElement.ownerDocument.defaultView) {
+            w.frameElement.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+          }
+          r = el.getBoundingClientRect();
+          function words(e) { return (e.getAttribute && e.getAttribute('aria-label') || e.innerText || e.alt || '').replace(/\\s+/g, ' ').trim().slice(0, 60); }
+          // What covers it: the outermost fixed or sticky box around what is
+          // there (a banner, a modal), or the dialog it is in, or itself.
+          function describe(h) {
+            var up = h.closest('dialog,[role=dialog],[role=alertdialog],[aria-modal=true]') || h;
+            for (var a = h; a && a.nodeType === 1 && a !== a.ownerDocument.body; a = a.parentElement) {
+              var p = getComputedStyle(a).position;
+              if (p === 'fixed' || p === 'sticky') up = a;
+            }
+            var said = words(up);
+            return (up.getAttribute('role') || up.tagName.toLowerCase()) + (said ? ' "' + said + '"' : '');
+          }
+          function mine(hit, target) {
+            if (!hit) return false;
+            if (hit === target || target.contains(hit)) return true;
+            // Its own label: a press there is a press on it.
+            var lab = hit.closest && hit.closest('label');
+            return !!(lab && (lab.control === target || lab.contains(target)));
+          }
+          // The point x, y of el's own document (or shadow root) out to the
+          // page's: what is there at each level, or what is in the way.
+          function out(x, y) {
+            var node = el, root = el.getRootNode();
+            for (var guard = 0; guard < 20; guard++) {
+              var at = (root.elementFromPoint ? root : node.ownerDocument).elementFromPoint(x, y);
+              if (!mine(at, node)) return { blocked: at };
+              if (root.host) { node = root.host; root = node.getRootNode(); continue; }
+              var frame = node.ownerDocument.defaultView.frameElement;
+              if (!frame || node.ownerDocument === document) return { x: x, y: y };
+              var fb = frame.getBoundingClientRect(), st = getComputedStyle(frame);
+              x += fb.left + frame.clientLeft + parseFloat(st.paddingLeft);
+              y += fb.top + frame.clientTop + parseFloat(st.paddingTop);
+              node = frame; root = frame.getRootNode();
+            }
+            return { blocked: null };
+          }
+          var tries = [[0.5, 0.5], [0.25, 0.5], [0.75, 0.5], [0.5, 0.25], [0.5, 0.75]], first = null;
+          for (var i = 0; i < tries.length; i++) {
+            var got = out(r.left + r.width * tries[i][0], r.top + r.height * tries[i][1]);
+            if (!got.blocked && got.x != null) return [got.x, got.y];
+            if (!first) first = got.blocked;
+          }
+          return 'blocked: ' + s + ' is covered' + (first ? ' by ' + describe(first) : ' (it is out of the view)') +
+            ' — close that first; click ' + s + ' reaches it by script, under what covers it';
         })()
         """
     }
@@ -3650,7 +3846,11 @@ final class Bench {
 
     /// Click, type into, or submit the element a selector names. Typing goes
     /// through the field's own setter and fires the events a keystroke
-    /// would, the same as the password filler, so frameworks notice.
+    /// would, the same as the password filler, so frameworks notice. Typing
+    /// into a <select> chooses its option by what it says or its value
+    /// (several, for one that takes several: "A | B"). A disabled control,
+    /// a read-only field, and typing into something with nowhere to type
+    /// are refused in words, not left to throw.
     private static func act(_ verb: String, selector: String, text: String) -> String {
         let sel = JS.literal(selector)
         let txt = JS.literal(text)
@@ -3660,8 +3860,9 @@ final class Bench {
           var el = s[0] === '@' ? (window.__benchSeen || [])[+s.slice(1)] : document.querySelector(s);
           if (s[0] === '@' && (!el || !el.isConnected)) return 'no ' + s + ' on the page now: run see again';
           if (!el) return 'nothing matches ' + s;
-          if (el.scrollIntoView) el.scrollIntoView({ block: 'center', inline: 'nearest' });
           var verb = '\(verb)';
+          if (verb !== 'submit' && el.matches && el.matches(':disabled')) return 'blocked: ' + s + ' is disabled';
+          if (el.scrollIntoView) el.scrollIntoView({ block: 'center', inline: 'nearest' });
           if (verb === 'click') { el.focus && el.focus(); el.click(); return 'ok'; }
           if (verb === 'submit') {
             var form = el.tagName === 'FORM' ? el : el.form || el.closest('form');
@@ -3669,20 +3870,101 @@ final class Bench {
             if (form.requestSubmit) form.requestSubmit(); else form.submit();
             return 'ok';
           }
-          el.focus && el.focus();
           var value = \(txt);
-          if (el.isContentEditable) {
-            el.textContent = value;
-            el.dispatchEvent(new InputEvent('input', { bubbles: true, data: value, inputType: 'insertText' }));
+          var win = el.ownerDocument.defaultView || window;
+          function fire() {
+            el.dispatchEvent(new win.Event('input', { bubbles: true }));
+            el.dispatchEvent(new win.Event('change', { bubbles: true }));
+          }
+          if (el.tagName === 'SELECT') {
+            var opts = Array.prototype.slice.call(el.options);
+            function said(o) { return (o.label || o.text || '').replace(/\\s+/g, ' ').trim(); }
+            function list() { return opts.slice(0, 15).map(function (o) { return '"' + said(o) + '"'; }).join(', ') + (opts.length > 15 ? ', …' : ''); }
+            var wants = (el.multiple ? value.split('|') : [value]).map(function (w) { return w.trim(); }).filter(Boolean);
+            if (!wants.length) return 'type into a select names the option to choose; there is: ' + list();
+            var picked = [];
+            for (var i = 0; i < wants.length; i++) {
+              var w = wants[i], lw = w.toLowerCase();
+              var m = opts.filter(function (o) { return o.value === w; });
+              if (!m.length) m = opts.filter(function (o) { return said(o).toLowerCase() === lw; });
+              if (!m.length) m = opts.filter(function (o) { return said(o).toLowerCase().indexOf(lw) === 0; });
+              if (!m.length) m = opts.filter(function (o) { return said(o).toLowerCase().indexOf(lw) >= 0; });
+              if (!m.length) return 'no option "' + w + '" in ' + s + '; there is: ' + list();
+              if (m.length > 1 && said(m[0]).toLowerCase() !== lw && m[0].value !== w) {
+                return 'more than one option fits "' + w + '": ' + m.slice(0, 8).map(function (o) { return '"' + said(o) + '"'; }).join(', ');
+              }
+              if (m[0].disabled) return 'blocked: option "' + said(m[0]) + '" of ' + s + ' is disabled';
+              picked.push(m[0]);
+            }
+            el.focus && el.focus();
+            if (el.multiple) opts.forEach(function (o) { o.selected = picked.indexOf(o) >= 0; });
+            else el.selectedIndex = picked[0].index;
+            fire();
             return 'ok';
           }
-          var proto = el.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+          var tag = el.tagName.toLowerCase();
+          if (tag === 'input' && /^(checkbox|radio|button|submit|reset|image|file|range|color)$/.test(el.type)) {
+            var use = el.type === 'file' ? 'upload' : /^(checkbox|radio)$/.test(el.type) ? 'click, tap or pick' : 'click or tap';
+            return 'type fills in text, and ' + s + ' is a ' + el.type + ' input: use ' + use;
+          }
+          if (tag !== 'input' && tag !== 'textarea' && !el.isContentEditable) {
+            return 'type fills in text, and ' + s + ' is a ' + tag + ' with nowhere to type: aim at a field';
+          }
+          if (el.readOnly) return 'blocked: ' + s + ' is read-only';
+          el.focus && el.focus();
+          if (el.isContentEditable) {
+            el.textContent = value;
+            el.dispatchEvent(new win.InputEvent('input', { bubbles: true, data: value, inputType: 'insertText' }));
+            return 'ok';
+          }
+          var proto = tag === 'textarea' ? win.HTMLTextAreaElement.prototype : win.HTMLInputElement.prototype;
           var setter = Object.getOwnPropertyDescriptor(proto, 'value');
           if (setter && setter.set) setter.set.call(el, value); else el.value = value;
-          el.dispatchEvent(new Event('input', { bubbles: true }));
-          el.dispatchEvent(new Event('change', { bubbles: true }));
+          fire();
           return 'ok';
         })();
+        """
+    }
+
+    /// A page, or the box that scrolls around an element, moved by script —
+    /// which fires the page's own scroll events, so a list that loads more
+    /// as it is scrolled loads them. `how`: down, up (a screenful, less a
+    /// little), top, bottom, a number of points (down if positive), or into
+    /// (the element brought into view; what a target alone means).
+    static func scroll(_ selector: String, how: String) -> String {
+        let sel = JS.literal(selector)
+        let way = JS.literal(how)
+        return """
+        (function () {
+          var s = \(sel), how = \(way), el = null;
+          if (s) {
+            el = s[0] === '@' ? (window.__benchSeen || [])[+s.slice(1)] : document.querySelector(s);
+            if (s[0] === '@' && (!el || !el.isConnected)) return { error: 'no ' + s + ' on the page now: run see again' };
+            if (!el) return { error: 'nothing matches ' + s };
+          }
+          if (el && how === 'into') {
+            el.scrollIntoView({ block: 'center', inline: 'nearest' });
+            return { said: 'brought ' + s + ' into view' };
+          }
+          function scrolls(e) {
+            var st = getComputedStyle(e);
+            return /(auto|scroll|overlay)/.test(st.overflowY) && e.scrollHeight > e.clientHeight + 1;
+          }
+          var box = null;
+          for (var e = el; e && e !== document.body && e !== document.documentElement; e = e.parentElement) if (scrolls(e)) { box = e; break; }
+          var sc = box || document.scrollingElement || document.documentElement;
+          var view = box ? box.clientHeight : innerHeight, from = sc.scrollTop;
+          if (how === 'down') sc.scrollTop = from + view * 0.85;
+          else if (how === 'up') sc.scrollTop = from - view * 0.85;
+          else if (how === 'top') sc.scrollTop = 0;
+          else if (how === 'bottom') sc.scrollTop = sc.scrollHeight;
+          else if (/^-?\\d+(\\.\\d+)?$/.test(how)) sc.scrollTop = from + parseFloat(how);
+          else return { error: 'scroll goes down, up, top, bottom, a number of points, or into' };
+          var most = Math.max(0, sc.scrollHeight - view), at = sc.scrollTop;
+          var what = box ? 'the box around ' + s : 'the page';
+          if (Math.round(at) === Math.round(from)) return { said: what + ' did not move: ' + (at >= most - 1 ? 'already at the bottom' : at <= 0 ? 'already at the top' : 'it would not scroll') };
+          return { said: what + ' at ' + Math.round(at) + ' of ' + Math.round(most) + ' points' + (at >= most - 1 ? ' (the bottom)' : '') };
+        })()
         """
     }
 }

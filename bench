@@ -18,7 +18,13 @@
     ./bench key ID TEXT                press keys on a tab as real key events — --test runs, or a tab given to the agent
     ./bench press CODE CHARS [MODS…]   press a key on the whole app (cmd shift ctrl opt, repeat) — --test runs only
     ./bench tap ID SELECTOR [MODS…]    a real mouse click on an element (or text=Words), shift/cmd/opt held — bench tabs, tabs given to the agent, or
-                                       anything on a --test run
+                                       anything on a --test run; refused (blocked) when something covers it or it is disabled
+    ./bench hover ID SELECTOR          hover an element by the page's own pointer and mouse events (a menu drawn by
+                                       CSS :hover alone stays shut), then what that changed and brought out
+    ./bench scroll ID [SELECTOR] [down|up|top|bottom|POINTS|into]
+                                       the page (or the box that scrolls around SELECTOR) a screenful down, up,
+                                       to an end or by POINTS; SELECTOR alone: brought into view. Then what came
+                                       (rows a list loaded)
     ./bench pick ID [QUESTION] ANSWER [tap]
                                        a checkbox or radio by the words of its question and its answer, clicked
                                        (tap: a real mouse click); one already chosen is left alone; more than one
@@ -28,10 +34,11 @@
     ./bench show ID                    bring a bench tab to the front of its window, to watch it
     ./bench text ID                    the page's text
     ./bench eval ID JS [search]        run JavaScript, print what it returns; search: in Search's own world
-    ./bench see ID [MAX] [§SECTION…] [depth N] [WORDS…]
+    ./bench see ID [MAX] [§SECTION…] [depth N] [all] [WORDS…]
                                        the page in a few lines, numbered for click/type/submit/tap as @N: a small page
                                        whole; a big one as what needs attention, then its sections (§name, or /name)
-                                       with their size and first words. §SECTION opens those, depth N levels down;
+                                       with their size and first words. §SECTION opens those, depth N levels down
+                                       (a few controls, then its parts; all: every control in it);
                                        WORDS: only the lines with them. MAX 60. Any tab but a private one
     ./bench read ID [§SECTION…] [CHARS]
                                        the words of sections, or of the page (4000 characters)
@@ -43,7 +50,8 @@
     ./bench until ID JS [SECONDS] [MS] [search]
                                        until the expression is true (10 s, every 100 ms); exit 1 if it never is
     ./bench click ID SELECTOR          SELECTOR: CSS, or @N from see
-    ./bench type ID SELECTOR TEXT
+    ./bench type ID SELECTOR TEXT      fill in a field; on a select, choose the option TEXT says (or its value;
+                                       several: "A | B")
     ./bench submit ID SELECTOR         the form around SELECTOR
     ./bench shot ID [PATH] [WIDTH]     a PNG of the page → its path
     ./bench pdf PATH                   test run: export the page on screen as a continuous, screen-layout PDF
@@ -206,6 +214,8 @@ def page_request(verb, tab, words):
         w = words[i]
         if w[:1] in ("§", "/") and len(w) > 1 and verb != "seek":
             opened.append(w[1:])
+        elif w == "all" and verb == "see":
+            request["all"] = True
         elif w == "depth" and i + 1 < len(words) and words[i + 1].isdigit() and verb == "see":
             request["depth"] = int(words[i + 1]); i += 1
         elif w.isdigit() and not rest and verb != "seek":
@@ -237,9 +247,10 @@ def render(verb, answer):
         if not got.get("met"):
             return "", f"not true after {answer.get('waited')} s; last: {got.get('value')}", 1
         return f"after {answer.get('waited')} s: {got.get('value')}", "", 0
-    if verb in ("click", "type", "submit", "tap", "pick", "upload") and answer.get("ok"):
+    if verb in ("click", "type", "submit", "tap", "pick", "upload", "hover", "scroll") and answer.get("ok"):
         after = clean_lines(answer.get("after", ""))
-        return "ok" + ("\n" + after if after else ""), "", 0
+        how = answer.get("how")
+        return "ok" + (f" ({how})" if how else "") + ("\n" + after if after else ""), "", 0
     if verb in ("eval", "ext-popup"):
         value = answer.get("value")
         return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, indent=2), "", 0
@@ -342,6 +353,20 @@ def main(argv):
         if len(args) < 3: sys.exit("usage: bench upload ID SELECTOR PATH…")
         request["id"], request["selector"] = args[:2]
         request["paths"] = [os.path.abspath(os.path.expanduser(p)) for p in args[2:]]
+    elif verb == "hover":
+        if len(args) != 2: sys.exit("usage: bench hover ID SELECTOR")
+        request["id"], request["selector"] = args
+    elif verb == "scroll":
+        ways = ("down", "up", "top", "bottom", "into")
+        def way(a):
+            try: float(a); return True
+            except ValueError: return a in ways
+        if not 1 <= len(args) <= 3: sys.exit("usage: bench scroll ID [SELECTOR] [down|up|top|bottom|POINTS|into]")
+        request["id"] = args[0]
+        rest = args[1:]
+        if rest and way(rest[-1]): request["how"] = rest.pop()
+        if len(rest) > 1: sys.exit("usage: bench scroll ID [SELECTOR] [down|up|top|bottom|POINTS|into]")
+        if rest: request["selector"] = rest[0]
     elif verb == "type":
         if len(args) != 3: sys.exit("usage: bench type ID SELECTOR TEXT")
         request["id"], request["selector"], request["text"] = args

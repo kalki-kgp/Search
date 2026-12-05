@@ -28,7 +28,7 @@ _loader.exec_module(bench)
 WORLD = os.environ.get("SEARCH_WORLD") or None
 
 INSTRUCTIONS = """Search is a Mac browser you can read and drive.
-Start with tabs (every tab, a ⚗ is one you opened, a ◆ one the person gave you) or open. Read a page with see: a small page comes whole; a large one as what needs attention (lines starting with !), then sections (§name) with their size and first words. Open sections with see's sections, read their words with read, find words with seek. Things you can press or fill in are numbered [N]: pass "@N" as target to click, type, submit and tap. A number stays with its element as long as it is on the page. Checkboxes and radios are listed under their question (? "…"); choose one with pick. After an action, an effect: line says what it changed (checked, a button that can be pressed now) or that the page did not take it — then use tap. Wait on the page with until, not sleeps.
+Start with tabs (every tab, a ⚗ is one you opened, a ◆ one the person gave you) or open. Read a page with see: a small page comes whole; a large one as what needs attention (lines starting with !), then sections (§name) with their size and first words. Open sections with see's sections, read their words with read, find words with seek. Things you can press or fill in are numbered [N]: pass "@N" as target to click, type, submit, tap, hover and scroll. A number stays with its element as long as it is on the page. Opening a big section lists a few of its controls, then its parts; all: true lists every control in it. Checkboxes and radios are listed under their question (? "…"); choose one with pick. A select lists its options; choose with type. "ok" says the input was delivered and how (a script's click, or tap, a real mouse click): the effect: line after it says what changed, or "nothing visible changed" — then the page may not have taken it, and tap is the next thing to try. tap refuses (blocked) a target something covers, such as a cookie banner: close that first. A line "not in this outline" names what the outline can't read (another site's frame, a canvas): shot gives a picture of the page. Wait on the page with until, not sleeps.
 You can read any tab but a private one; you can act only on tabs you opened and tabs the person gave you (◆, from the tab's menu: Let Agent Drive This Tab). A given tab is the person's own, signed in as them: act on it only as they asked, and never close it unless asked. It is taken back if it goes to another site. Close the tabs you opened when you are done."""
 
 
@@ -47,7 +47,8 @@ TOOLS = [
       "sections": {"type": "array", "items": {"type": "string"}, "description": "Sections to open, by their §name (the § is optional)."},
       "depth": {"type": "integer", "description": "How many levels of an opened section to show (1)."},
       "max": {"type": "integer", "description": "Most lines to answer with (60)."},
-      "words": {"type": "string", "description": "Only the headings and controls that have these words."}},
+      "words": {"type": "string", "description": "Only the headings and controls that have these words."},
+      "all": {"type": "boolean", "description": "With sections: every control in them, not a few and then their parts."}},
      ["id"]),
     ("read", "The words of sections, or of the whole page: the text, with headings, without the controls.",
      {"id": tab(),
@@ -58,12 +59,22 @@ TOOLS = [
      {"id": tab(), "words": {"type": "string"}}, ["id", "words"]),
     ("click", "Click something on a page you opened. Answers with where the page is now and anything new that needs attention.",
      {"id": tab(), "target": {"type": "string", "description": "@N from see, read or seek, or a CSS selector."}}, ["id", "target"]),
-    ("type", "Fill in a field on a page you opened, as typing would, replacing what is there.",
+    ("type", "Fill in a field on a page you opened, as typing would, replacing what is there. On a select, chooses the option the text says (or its value); several, for a select that takes several: \"A | B\".",
      {"id": tab(), "target": {"type": "string", "description": "@N or a CSS selector."}, "text": {"type": "string"}}, ["id", "target", "text"]),
     ("submit", "Submit the form around something on a page you opened.",
      {"id": tab(), "target": {"type": "string", "description": "@N or a CSS selector."}}, ["id", "target"]),
-    ("tap", "A real mouse click on something on a page you opened, for a page that ignores a script's click (custom checkboxes, menus, buttons that open a file chooser).",
+    ("tap", "A real mouse click on something on a page you opened, for a page that ignores a script's click (custom checkboxes, menus, buttons that open a file chooser). Refused, not sent, when something covers it or it is disabled.",
      {"id": tab(), "target": {"type": "string", "description": "@N, a CSS selector, or text=Words."}}, ["id", "target"]),
+    ("hover", "Hover over something on a page you opened, by the page's own pointer and mouse events, for menus and cards that open on hover. A menu drawn by CSS :hover alone does not open this way. Answers with what that changed and what it brought out.",
+     {"id": tab(), "target": {"type": "string", "description": "@N, a CSS selector, or text=Words."}}, ["id", "target"]),
+    ("scroll", "Scroll a page you opened, or the box that scrolls around a target (a feed, a chat), with the page's own scroll events, so lists that load more as they scroll do. With only a target, brings it into view. Answers with where it is and what came (rows a list loaded).",
+     {"id": tab(), "target": {"type": "string", "description": "@N or a CSS selector: the box around it is scrolled (none: the page)."},
+      "how": {"type": "string", "description": "down or up (a screenful), top, bottom, a number of points, or into. down unless given; into for a target alone."}},
+     ["id"]),
+    ("key", "Press keys on a tab the person gave you (◆), as real key events: Enter, arrows and shortcuts a page listens for. Not on tabs you opened: it takes the window's keyboard focus.",
+     {"id": tab(), "text": {"type": "string", "description": "The characters to press."}}, ["id", "text"]),
+    ("shot", "A PNG picture of a page you opened, saved on this Mac: for what the outline can't read (a canvas, another site's frame, a chart). Answers with its path.",
+     {"id": tab(), "width": {"type": "number", "description": "Width in points (the page's own unless given)."}}, ["id"]),
     ("pick", "Choose a checkbox or radio by the words of its question and of its answer. One already chosen is left as it is; if more than one fits, they are listed instead.",
      {"id": tab(), "answer": {"type": "string", "description": "The answer's words, such as No."},
       "question": {"type": "string", "description": "Words of the question it answers; needed when the answer appears under several."},
@@ -97,9 +108,14 @@ def request_for(name, a):
         if a.get("sections"): r["open"] = [str(s).lstrip("§/") for s in a["sections"]]
         for key in ("depth", "max", "chars"):
             if key in a: r[key] = int(a[key])
+        if a.get("all"): r["all"] = True
         if a.get("words"): r["text"] = a["words"]
     if name == "seek": r["text"] = a.get("words", "")
-    if name in ("click", "type", "submit", "tap", "upload"): r["selector"] = a.get("target", "")
+    if name in ("click", "type", "submit", "tap", "upload", "hover"): r["selector"] = a.get("target", "")
+    if name == "scroll":
+        if a.get("target"): r["selector"] = a["target"]
+        if a.get("how") is not None: r["how"] = str(a["how"])
+    if name == "shot" and a.get("width"): r["width"] = float(a["width"])
     if name == "pick":
         for key in ("answer", "question", "tap"):
             if key in a: r[key] = a[key]
