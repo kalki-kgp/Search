@@ -1266,12 +1266,33 @@ final class Tab: ObservableObject, Identifiable {
     /// `done`, when given, hears back `false` for the one case worth saying
     /// something about: the sign-in fields that were there a moment ago,
     /// when this was offered, are gone by the time it actually runs.
-    func fill(user: String, password: String, done: ((Bool) -> Void)? = nil) {
+    /// With `onlyOn`, the page checks for itself, as the script runs, that it
+    /// is still that origin, port and all: a document that changed after the
+    /// last check on this side gets nothing (from upstream 86a67e11).
+    func fill(user: String, password: String, onlyOn page: URL? = nil, done: ((Bool) -> Void)? = nil) {
+        var origin = ""
+        if let page {
+            guard let known = Self.origin(of: page) else { done?(false); return }
+            origin = known
+        }
         web.evaluateInSearch(
-            "window.__officeForms && window.__officeForms.fill(\(JS.literal(user)), \(JS.literal(password)))"
+            "(function(){ const origin = \(JS.literal(origin)); "
+            + "if (origin && location.origin !== origin) return false; "
+            + "return !!(window.__officeForms && window.__officeForms.fill(\(JS.literal(user)), \(JS.literal(password)))); })()"
         ) { result in
             done?((result as? Bool) ?? false)
         }
+    }
+
+    /// A page's origin as `location.origin` writes it: scheme, host, and a
+    /// port only when it isn't the scheme's own.
+    nonisolated static func origin(of url: URL?) -> String? {
+        guard let url, let scheme = url.scheme?.lowercased(), let host = url.host(percentEncoded: true)?.lowercased(),
+              !host.isEmpty
+        else { return nil }
+        let bracketed = host.contains(":") && !host.hasPrefix("[") ? "[\(host)]" : host
+        let port = url.port.flatMap { (scheme == "https" && $0 == 443) || (scheme == "http" && $0 == 80) ? nil : $0 }
+        return "\(scheme)://\(bracketed)" + (port.map { ":\($0)" } ?? "")
     }
 
     func picked(selector: String, label: String, note: String) {

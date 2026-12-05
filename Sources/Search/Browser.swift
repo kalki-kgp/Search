@@ -808,7 +808,8 @@ final class Browser: NSObject, ObservableObject {
         var picked = login
         picked.password = password
         pickedInto = tab.id
-        tab.fill(user: picked.user, password: picked.password) { [weak self] worked in
+        // The page itself checks it is still this origin as the fill runs.
+        tab.fill(user: picked.user, password: picked.password, onlyOn: tab.pageAddress) { [weak self] worked in
             if !worked { self?.announce("Couldn't find the sign-in fields anymore") }
         }
         Vault.touch(picked)
