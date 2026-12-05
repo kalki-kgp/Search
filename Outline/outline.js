@@ -84,8 +84,27 @@
       }
     }
     if (!t && !/^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName)) t = textOf(el);
-    var img = !squash(t) && el.querySelector && el.querySelector('img[alt]');
-    return cut(t || el.getAttribute('placeholder') || el.getAttribute('title') || el.getAttribute('alt') || (img && img.alt) || el.getAttribute('name'));
+    t = t || el.getAttribute('placeholder') || el.getAttribute('title') || el.getAttribute('alt') || pictured(el) || el.getAttribute('name');
+    // A link with nothing to say for itself (a logo, an icon) is called by
+    // where it goes, in brackets: a name the page didn't give it.
+    if (!squash(t) && el.tagName === 'A' && el.href) t = fromAddress(el);
+    return cut(t);
+  }
+  // What a picture inside an element says: an image's alt (an empty one is
+  // decoration), a label or title on something in it, an svg's own title.
+  function pictured(el) {
+    if (!el.querySelector) return '';
+    var inner = el.querySelector('img[alt]:not([alt=""]),[aria-label]:not([aria-label=""]),[title]:not([title=""])');
+    if (inner) return inner.getAttribute('alt') || inner.getAttribute('aria-label') || inner.getAttribute('title');
+    var st = el.querySelector('svg title');
+    return st ? st.textContent : '';
+  }
+  function fromAddress(a) {
+    var u;
+    try { u = new URL(a.href); } catch (e) { return ''; }
+    var part = u.pathname.split('/').filter(Boolean).pop() || (u.host !== location.host ? u.host : 'home');
+    try { part = decodeURIComponent(part); } catch (e) {}
+    return '(' + part.replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[_+-]+/g, ' ').trim() + ')';
   }
 
   // The choices asked together, and what they answer: a radiogroup or
@@ -101,6 +120,9 @@
     return null;
   }
   var questions = [];
+  // Elements with no role that the page made to be pressed all the same: a
+  // pointer cursor of their own over a few words (see visit).
+  var clicky = new WeakSet(), clickyChecks = 0;
   function question(el) {
     var g = group(el);
     if (!g) return null;
@@ -122,6 +144,7 @@
   function kind(el) {
     var role = el.getAttribute('role');
     if (role) return role;
+    if (clicky.has(el)) return 'clickable';
     var tag = el.tagName.toLowerCase();
     if (tag === 'a') return 'link';
     if (tag === 'input') {
@@ -152,9 +175,22 @@
     var r = el.getBoundingClientRect();
     return r.bottom < 0 ? ' ↑' : r.top > high ? ' ↓' : '';
   }
+  // A select's choice by what it says, not its value: "India", not "IN".
+  function chosen(el) {
+    return Array.prototype.map.call(el.selectedOptions || [], function (o) { return squash(o.label || o.text); }).join(' | ');
+  }
+  function options(el) {
+    var all = Array.prototype.map.call(el.options, function (o) { return '"' + cut(o.label || o.text, 30) + '"' + (o.disabled ? ' (disabled)' : ''); });
+    return ' (' + all.length + (el.multiple ? ' options, several can be chosen: ' : ' options: ') + all.slice(0, 6).join(', ') + (all.length > 6 ? ', …' : '') + ')';
+  }
   function control(el) {
     var k = kind(el), line = ref(el) + ' ' + k + ' "' + name(el) + '"';
-    if (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) && el.type !== 'checkbox' && el.type !== 'radio') line += ' =' + JSON.stringify(cut(el.value, 40));
+    if (el.tagName === 'SELECT') line += ' =' + JSON.stringify(cut(chosen(el), 40)) + options(el);
+    else if (/^(INPUT|TEXTAREA)$/.test(el.tagName) && el.type !== 'checkbox' && el.type !== 'radio') line += ' =' + JSON.stringify(cut(el.value, 40));
+    if (el.tagName === 'CANVAS') {
+      var cr = el.getBoundingClientRect();
+      line += ' ' + Math.round(cr.width) + '×' + Math.round(cr.height) + ', drawn: no words to read';
+    }
     if (el.checked || el.getAttribute('aria-checked') === 'true' || el.getAttribute('aria-selected') === 'true') line += ' checked';
     if (el.getAttribute('aria-expanded') === 'false') line += ' collapsed';
     if (el.disabled || el.getAttribute('aria-disabled') === 'true') line += ' disabled';
@@ -214,7 +250,21 @@
   // pressed. Kept in this world as the action starts; brief tells what moved.
   function state(el) {
     return { checked: !!el.checked, aria: el.getAttribute('aria-checked'), expanded: el.getAttribute('aria-expanded'),
-      selected: el.getAttribute('aria-selected'), value: 'value' in el ? String(el.value).slice(0, 60) : null };
+      selected: el.getAttribute('aria-selected'),
+      value: el.tagName === 'SELECT' ? chosen(el).slice(0, 60) : 'value' in el ? String(el.value).slice(0, 60) : null };
+  }
+  // The page's words and elements, counted: cheap enough to take on every
+  // action, enough to tell a page that changed from one that didn't.
+  // What can be pressed and shows: to tell, after an action, what it brought
+  // out (a menu on hover, a dropdown's items) by name.
+  function showing() {
+    return Array.prototype.slice.call(document.querySelectorAll(PRESS), 0, 1500).filter(function (e) {
+      return e.getClientRects().length && (!e.checkVisibility || e.checkVisibility({ visibilityProperty: true }));
+    });
+  }
+  function signature() {
+    var b = document.body;
+    return b ? b.getElementsByTagName('*').length + ':' + b.textContent.length : '';
   }
   function pressable() {
     return Array.prototype.slice.call(document.querySelectorAll('button,[role=button],input[type=submit]'), 0, 600)
@@ -234,7 +284,9 @@
   }
   if (o.mode === 'snap') {
     var at = resolve(o.selector);
-    window.__benchSnap = at ? { el: at, state: state(at), buttons: pressable() } : null;
+    window.__benchSnap = at ? { el: at, state: state(at), buttons: pressable(), url: location.href, sig: signature(), showing: showing() } : null;
+    // Gone with this document: how Bench tells a new page has come (after).
+    if (o.mark) window.__benchMark = o.mark;
     return { text: at ? 'ok' : '' };
   }
 
@@ -293,6 +345,13 @@
   }
 
   var attention = [], overlays = [], matches = [];
+  // What is on the page but not in the outline: other sites' frames, canvases.
+  var unseen = { frames: [], canvas: 0 };
+  function ownWords(el) {
+    if (el.tagName === 'IMG' || el.tagName === 'svg') return true;
+    for (var c = el.firstChild; c; c = c.nextSibling) if (c.nodeType === 3 && /\S/.test(c.data)) return true;
+    return false;
+  }
 
   // Five or more element children shaped alike — the same tag and first
   // class — that are at least a quarter of them. A row can be more than
@@ -389,7 +448,37 @@
       n = node('frame', host, el);
       adopt(n, 'frame-' + host);
       if (doc && doc.body) { stack.push(n); visit(doc.body); stack.length = depthIn; }
+      else {
+        // Another site's frame: its page is its own, out of reach from
+        // here. Said, so an empty frame isn't taken for an empty part.
+        var fr = el.getBoundingClientRect();
+        if (fr.width >= 20 && fr.height >= 20) { n.opaque = true; unseen.frames.push(host || 'another site'); }
+      }
       return;
+    }
+
+    // A canvas is pixels: where it is can be said, what it shows can't.
+    if (el.tagName === 'CANVAS') {
+      var cb = el.getBoundingClientRect();
+      if (!inside && cb.width >= 40 && cb.height >= 40) {
+        top().controls.push(el);
+        unseen.canvas++;
+        if (want && matches.length < 40 && has(name(el))) matches.push({ n: top(), el: el });
+      }
+      return;
+    }
+
+    // No role, no tag that presses, but a pointer cursor of its own (not one
+    // it got from around it) over a few words or a picture, and nothing to
+    // press inside: made to be clicked. Asked only of small leaves, and of a
+    // few thousand at most, so a large page pays little for it.
+    if (!inside && !el.matches(PRESS) && /^(DIV|SPAN|LI|TD|IMG|svg|I|P)$/.test(el.tagName) && clickyChecks < 3000 && ownWords(el)) {
+      var kb = el.getBoundingClientRect();
+      if (kb.width >= 8 && kb.height >= 8 && kb.width <= 480 && kb.height <= 140) {
+        clickyChecks++;
+        var up_ = el.parentElement;
+        if (getComputedStyle(el).cursor === 'pointer' && !(up_ && getComputedStyle(up_).cursor === 'pointer') && !el.querySelector(PRESS)) clicky.add(el);
+      }
     }
 
     // Closed: its words are in the page all the same, and read gives them.
@@ -444,7 +533,7 @@
       return;
     }
 
-    if (!inside && el.matches(PRESS)) {
+    if (!inside && (el.matches(PRESS) || clicky.has(el))) {
       var r = el.getBoundingClientRect();
       if (r.width >= 1 && r.height >= 1) {
         top()[family(kind(el))]++;
@@ -566,6 +655,7 @@
     if (n.collapsed) bits.push(n.collapsed + ' collapsed');
     if (n.words) bits.push(n.words + ' words');
     if (n.hidden) bits.push(n.hidden + ' hidden');
+    if (n.opaque) return "another site's frame: nothing in it can be read from here";
     return bits.join(', ') || 'empty';
   }
   function title(n) {
@@ -612,7 +702,8 @@
 
   // What is different from the last time this tab was looked at. Search
   // keeps the last look, not the page, so it outlives the page.
-  var look = { url: location.href, ids: Object.keys(byId).filter(function (i) { return i.indexOf('/') < 0; }) };
+  var look = { url: location.href, ids: Object.keys(byId).filter(function (i) { return i.indexOf('/') < 0; }), rows: {} };
+  Object.keys(byId).forEach(function (i) { if (byId[i].type === 'list') look.rows[i] = byId[i].rows; });
   function changes() {
     var last = o.last, now = look;
     if (!last || !last.url) return '';
@@ -621,6 +712,11 @@
     last.ids.forEach(function (i) { was[i] = 1; });
     now.ids.forEach(function (i) { if (!was[i]) change.push('+§' + i); else delete was[i]; });
     Object.keys(was).forEach(function (i) { change.push('−§' + i); });
+    // A list that grew or shrank: rows loaded as the page scrolled, or taken away.
+    Object.keys(now.rows).forEach(function (i) {
+      var before = last.rows && last.rows[i];
+      if (before != null && before !== now.rows[i]) change.push('§' + i + ' ' + (now.rows[i] > before ? '+' : '−') + Math.abs(now.rows[i] - before) + ' rows');
+    });
     return change.length ? 'changed since the last look: ' + change.slice(0, 8).join(' ') + (change.length > 8 ? ' …' : '') : '';
   }
 
@@ -649,15 +745,35 @@
       return;
     }
     var mine = n.controls.filter(function (c) { return said.indexOf(c) < 0; });
-    var show = named ? mine.length : Math.min(mine.length, 8);
-    mine.slice(0, show).forEach(function (c) { item(c, inner); });
-    if (show < mine.length) line(inner + '… ' + (mine.length - show) + ' more to press: see ID §' + n.id);
+    // Named, a section with no parts of its own lists everything in it. One
+    // with parts (an article's main, with its links in the lead and an
+    // infobox) lists a few, buttons and fields before links, and then its
+    // parts: what is in it, before the long tail of what is in its text.
+    var every = named && (!n.kids.length || o.all);
+    var show = every ? mine.length : Math.min(mine.length, 8);
+    var shown_ = mine;
+    if (show < mine.length) {
+      var firm = mine.filter(function (c) { return family(kind(c)) !== 'links'; });
+      var first = firm.concat(mine.filter(function (c) { return family(kind(c)) === 'links'; })).slice(0, show);
+      shown_ = mine.filter(function (c) { return first.indexOf(c) >= 0; });
+    }
+    shown_.forEach(function (c) { item(c, inner); });
+    if (show < mine.length) {
+      line(inner + '… ' + (mine.length - show) + ' more to press' + (named ? ' here, most in its text: see ID §' + n.id + ' all' : ': see ID §' + n.id));
+    }
     var own = n.words - n.kids.reduce(function (s, k) { return s + k.words; }, 0);
     if (own > 12) line(inner + 'text — ' + own + ' words · "' + cut(n.preview, 80) + '" — read ID §' + n.id);
     n.kids.forEach(function (k) {
       if (levels > 1) open(k, levels - 1, inner, false);
+      else if (small(k)) open(k, 1, inner, false);
       else line(inner + title(k));
     });
+  }
+  // A part so small that opening it costs no more lines than naming it: a
+  // search box in its form in its landmark. Shown open, so a field two
+  // levels down doesn't take two more looks to reach.
+  function small(k) {
+    return !/^(list|item|collapsed)$/.test(k.type) && countAll(k) <= 3 && k.words <= 24 && k.controls.length + k.kids.length > 0;
   }
 
   function countAll(n) {
@@ -700,6 +816,10 @@
     var opened = o.open && o.open.length ? ' §' + o.open.join(' §') : '';
     if (cutoff) tail.unshift('… ' + cutoff + ' more lines: ' + (opened ? 'see ID ' + most * 2 + opened + ', or seek ID WORDS' : 'open a section (see ID §name), or see ID ' + most * 2));
     if (visited > LIMIT) tail.push('(a very large page: only its first ' + LIMIT + ' elements were looked at)');
+    var blind = [];
+    if (unseen.frames.length) blind.push(unseen.frames.length + (unseen.frames.length === 1 ? ' frame' : ' frames') + ' from another site (' + unseen.frames.slice(0, 3).join(', ') + ') that can\'t be read from here');
+    if (unseen.canvas) blind.push(unseen.canvas + (unseen.canvas === 1 ? ' canvas' : ' canvases') + ' drawn in pixels, with no words');
+    if (blind.length && o.mode !== 'read') tail.push('not in this outline: ' + blind.join('; ') + ' — shot ID to look at the page');
     return { text: [head].concat(attn, body, tail).join('\n'), look: look };
   }
   function section(id) { return byId[String(id).replace(/^§/, '')]; }
@@ -711,8 +831,23 @@
     window.__benchSeen = seen;
     var before = (o.last && o.last.attn) || [];
     var fresh = attn.filter(function (a, i) { return before.indexOf(look.attn[i]) < 0; });
-    var c = changes();
-    return { text: [location.href].concat(effect(), fresh, c ? [c] : []).join('\n'), look: look };
+    var snapped = window.__benchSnap;
+    var c = changes(), did = effect();
+    var out_ = snapped && snapped.url === location.href && snapped.showing ? showing().filter(function (e) { return snapped.showing.indexOf(e) < 0; }) : [];
+    if (out_.length) {
+      did = did.concat(['shows now: ' + out_.slice(0, 4).map(control).join(' ') + (out_.length > 4 ? ' … ' + (out_.length - 4) + ' more: see ID' : '')]);
+      window.__benchSeen = seen;
+    }
+    // Nothing bench can see moved: not the thing, not a button, not a
+    // section, not the address, not the page's words. Said, not taken for
+    // success: "ok" only means the input was delivered.
+    // The focus on what was pressed is the press's own doing, not the page's.
+    var news = fresh.filter(function (a) { return a.indexOf('! focus ') !== 0; });
+    if (!did.length && !news.length && !c && o.how !== 'scroll' && snapped && snapped.url === location.href && snapped.sig === signature()) {
+      did = ['effect: nothing visible changed' + (o.how === 'script click' ? ' (if the page should have reacted, try tap)' :
+        o.how === 'hover by script events' ? ' (a menu drawn by CSS :hover alone does not open this way)' : '')];
+    }
+    return { text: [location.href].concat(did, fresh, c ? [c] : []).join('\n'), look: look };
   }
   // What the action did to what it acted on, and to the buttons: one checked
   // now, a field's new value, Save that can be pressed now. Nothing moved on
