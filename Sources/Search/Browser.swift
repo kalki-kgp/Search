@@ -1147,6 +1147,8 @@ final class Browser: NSObject, ObservableObject {
         /// always; in a private tab it is never kept.
         var once = false
         var keeps = true
+        /// For a frame asking for its cookies: the site of the page it is in.
+        var under = ""
         /// When it came up. A page can time a click to land where Allow is
         /// about to be: the card takes none in its first half second.
         var shown = Date()
@@ -4762,6 +4764,13 @@ extension Browser: WKNavigationDelegate, WKUIDelegate {
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        // What the page behind asked and is still waiting to ask goes with
+        // the page: shown later, it would pass for the next page's question
+        // (from upstream e9269fdf).
+        if let tab = anyTab(for: webView) ?? (peekTab?.built === webView ? peekTab : nil),
+           let held = heldDialogs.removeValue(forKey: tab.id) {
+            held.forEach { $0.dismiss() }
+        }
         guard let navigation else { return }
         tab(for: webView)?.extensionReturn.started(navigation, at: webView.url)
     }
@@ -5283,6 +5292,37 @@ extension Browser: WKNavigationDelegate, WKUIDelegate {
             askedAbout = "\(site)|notifications"
             asking = CaptureAsk(host: origin.host, wants: "notifications")
         }, drop: { decisionHandler(false) })
+    }
+
+    /// A site framed in another asking for its own cookies and website data
+    /// there (document.requestStorageAccess, after a click in the frame):
+    /// Teams' Shared tab is SharePoint's page in a frame, and without its
+    /// sign-in it says the browser won't let it show. Prevent cross-site
+    /// tracking keeps a framed site's cookies from it; WebKit lets it have
+    /// them on asking, and then asks the app through a delegate method that
+    /// isn't public. Unanswered, the page's request never settled at all.
+    /// Asked over its own page as the camera is, as Safari asks; WebKit keeps
+    /// a yes for that pair of sites itself, so nothing is kept here. A tab
+    /// given to the agent is refused (from upstream e9269fdf).
+    @objc(_webView:requestStorageAccessPanelForDomain:underCurrentDomain:completionHandler:)
+    func askedForStorageAccess(_ webView: WKWebView, domain: String, under current: String,
+                               completionHandler: @escaping (Bool) -> Void) {
+        func owner() -> Tab? { anyTab(for: webView) ?? (peekTab?.built === webView ? peekTab : nil) }
+        guard let asker = owner(), !asker.agentDrives else { return completionHandler(false) }
+        guard !domain.isEmpty, !current.isEmpty, domain != current else { return completionHandler(false) }
+        ask(from: webView, show: { [weak self, weak webView] in
+            guard let self, decide == nil, let webView,
+                  let tab = owner(), !tab.agentDrives,
+                  // Still the site that asked: a question held for a tab
+                  // behind is asked when you go to it, and the tab may have
+                  // gone elsewhere meanwhile.
+                  let host = webView.url?.host()?.lowercased(),
+                  host == current.lowercased() || host.hasSuffix("." + current.lowercased())
+            else { return completionHandler(false) }
+            decide = { completionHandler($0 == .grant) }
+            askedAbout = ""
+            asking = CaptureAsk(host: domain, wants: "cookies", under: current)
+        }, drop: { completionHandler(false) })
     }
 
     /// "scheme://host[:port]", the way an origin is kept for its answers.
