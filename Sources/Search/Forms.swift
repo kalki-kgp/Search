@@ -131,14 +131,45 @@ final class FormRelay: NSObject, WKScriptMessageHandler {
     (function () {
       if (window.__officeForms) return;
 
+      // (from upstream 1431d154) A box there to see and type in, asked of the boxes a sign-in could
+      // be filled into: a few pixels each way at least, not faded to
+      // nothing, hidden or clipped away, and somewhere on the page rather
+      // than far off past its edges. A box kept out of sight ahead of the
+      // real one, to catch robots or a password, is passed over.
+      function shown(el) {
+        var r = el.getBoundingClientRect();
+        if (r.width < 4 || r.height < 4) return false;
+        var doc = document.documentElement, x = window.scrollX, y = window.scrollY;
+        if (r.right + x <= 0 || r.bottom + y <= 0
+            || r.left + x >= Math.max(doc.scrollWidth, doc.clientWidth)
+            || r.top + y >= Math.max(doc.scrollHeight, doc.clientHeight)) return false;
+        try {
+          if (el.checkVisibility && !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false;
+        } catch (e) {}
+        for (var up = el, i = 0; up && up.nodeType === 1 && i < 12; up = up.parentElement || (up.getRootNode && up.getRootNode().host), i++) {
+          var s = getComputedStyle(up);
+          if (!(parseFloat(s.opacity) > 0)) return false;
+          if (up === el && s.visibility !== 'visible') return false;
+          if (/inset\\(\\s*(50|100)%|circle\\(\\s*0|polygon\\(\\s*0(px)?\\s+0(px)?\\s*\\)/.test(s.clipPath || '')) return false;
+          var clip = /^rect\\((.*)\\)$/.exec(s.clip || '');
+          if (clip && (s.position === 'absolute' || s.position === 'fixed')) {
+            var edge = clip[1].split(/[\\s,]+/).map(parseFloat);
+            if (edge.length === 4 && edge.every(isFinite) && (edge[1] - edge[3] < 4 || edge[2] - edge[0] < 4)) return false;
+          }
+          if (up !== el && (s.overflowX !== 'visible' || s.overflowY !== 'visible')) {
+            var b = up.getBoundingClientRect();
+            if (b.width < 4 || b.height < 4) return false;
+          }
+        }
+        return true;
+      }
       // The password box, and the last box before it that could hold a name.
       function pair() {
         var boxes = document.querySelectorAll('input[type="password"]');
         var pass = null;
         for (var p = 0; p < boxes.length; p++) {
           var b = boxes[p];
-          var r = b.getBoundingClientRect();
-          if (r.width > 0 && r.height > 0) { pass = b; break; }
+          if (shown(b)) { pass = b; break; }
         }
         if (!pass) return null;
         var scope = pass.form || (pass.closest && pass.closest('form')) || document;
@@ -147,7 +178,7 @@ final class FormRelay: NSObject, WKScriptMessageHandler {
         for (var i = 0; i < all.length; i++) {
           if (all[i] === pass) break;
           var kind = (all[i].type || 'text').toLowerCase();
-          if (kind === 'text' || kind === 'email' || kind === 'tel') user = all[i];
+          if ((kind === 'text' || kind === 'email' || kind === 'tel') && shown(all[i])) user = all[i];
         }
         return { user: user, pass: pass };
       }
