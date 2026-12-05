@@ -432,8 +432,8 @@ final class ExtensionCapture: NSObject, WKScriptMessageHandlerWithReply, Observa
             }
             // A site's Stop ends only its screen: the call it is on goes on.
             guard entry.extensionID != nil else { continue }
-            web.setCameraCaptureState(.none, completionHandler: nil)
-            web.setMicrophoneCaptureState(.none, completionHandler: nil)
+            web.setCameraCaptureState(.none) {}
+            web.setMicrophoneCaptureState(.none) {}
         }
     }
 

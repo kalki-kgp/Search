@@ -1033,7 +1033,7 @@ final class Tab: ObservableObject, Identifiable {
         let web = web
         Store.interacted(with: web)
         Playback.ask(web, Playback.pause) { asked in
-            if !asked { web.pauseAllMediaPlayback() }
+            if !asked { web.pauseAllMediaPlayback {} }
             done?(asked)
         }
     }
@@ -1931,11 +1931,16 @@ final class Tab: ObservableObject, Identifiable {
         web.onSearch = nil
         web.stopLoading()
         // Detaching a view doesn't end capture while something still holds it.
-        web.setCameraCaptureState(.none, completionHandler: nil)
-        web.setMicrophoneCaptureState(.none, completionHandler: nil)
+        // Empty handlers, not nil: some WebKit builds (seen on macOS 14 and 15)
+        // call the handler without checking it, and closing a tab crashed
+        // (from upstream a9c030f8, #1031).
+        web.setCameraCaptureState(.none) {}
+        web.setMicrophoneCaptureState(.none) {}
         web.navigationDelegate = nil
         web.uiDelegate = nil
+        SecureInput.resign(web)
         web.removeFromSuperview()
+        SecureInput.scheduleRelease()
         // WebKit closes a page only when its view is freed, and a view let
         // go here can still be held a long while: by a call into the page
         // still waiting for its answer (going to sleep asks the page three
