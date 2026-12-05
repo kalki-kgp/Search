@@ -253,7 +253,11 @@ final class StageView: NSView {
     func letGo(_ page: NSView) {
         guard parting === page else { return }
         parting = nil
-        if page.superview === self, page !== wanted { page.removeFromSuperview() }
+        if page.superview === self, page !== wanted {
+            SecureInput.resign(page)
+            page.removeFromSuperview()
+            SecureInput.scheduleRelease()
+        }
         page.alphaValue = 1
     }
 
@@ -315,10 +319,14 @@ final class StageView: NSView {
             // Unseen, and still drawn: WebKit asks whether its view is in a
             // window and not hidden, not whether anything shows of it.
             if view === parting {
+                SecureInput.resign(view)
                 view.alphaValue = 0
+                SecureInput.scheduleRelease()
                 continue
             }
+            SecureInput.resign(view)
             view.removeFromSuperview()
+            SecureInput.scheduleRelease()
         }
 
         guard let wanted, window != nil else { return }
