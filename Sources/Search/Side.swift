@@ -3073,10 +3073,14 @@ private struct SideRow: View, Equatable {
     /// The ring or the speaker, which stay for as long as the page loads or
     /// plays (or is muted) and so keep a place of their own at the end of the
     /// row. The cross is only there under the pointer, and takes none.
-    private var status: Bool { !editing && (nav.loading || speaker) }
+    private var status: Bool { !editing && (nav.loading || speaker || media) }
     /// The speaker, which can be pressed, and so steps in beside the cross
     /// under the pointer rather than hiding beneath it as the ring does.
     private var speaker: Bool { !nav.loading && (tab.noisy || tab.muted) }
+    /// Something playing, or paused from here: its pause and volume stay at
+    /// the end of the row (TabMediaControls), as in the column opened from
+    /// icons, rather than under the pointer on its icon.
+    private var media: Bool { interactive && !nav.loading && TabMedia.has(tab) }
     /// A pinned row with a peek opened from it: the peek's icon at its end,
     /// as on a square's corner.
     private var peeking: Bool { !editing && tab.pin != nil && peek != nil }
@@ -3131,7 +3135,7 @@ private struct SideRow: View, Equatable {
                     if !tab.isBlank {
                         // Playing: the pointer on the icon brings its pause
                         // and volume in its place (TabMedia.swift).
-                        MediaMark(tab: tab, enabled: interactive) {
+                        MediaMark(tab: tab, enabled: false) {
                             Mark(icon: prefs.glyph == .icons ? tab.icon : nil, letter: tab.monogram, size: prefs.roomyTabs ? 17 : 15,
                                  dim: putAway || dim, contrast: prefs.highContrastText)
                                 .modifier(SleepMoon(visible: interactive && tab.showsSleepMoon))
@@ -3219,15 +3223,18 @@ private struct SideRow: View, Equatable {
                 ZStack {
                     if nav.loading {
                         Ring().transition(.opacity)
+                    } else if media {
+                        TabMediaControls(tab: tab).transition(.opacity)
                     } else {
                         Speaker(tab: tab).transition(.opacity)
                     }
                 }
-                .frame(width: 15, height: 15)
+                .frame(width: media ? nil : 15, height: 15)
                 // The cross takes this place while the pointer is here; the
-                // speaker moves one place in, clear of the cross's reach.
-                .opacity(hovering && !speaker ? 0 : 1)
-                .padding(.trailing, hovering && speaker ? 23 : 0)
+                // speaker, or the pause and volume, move one place in, clear
+                // of the cross's reach.
+                .opacity(hovering && !speaker && !media ? 0 : 1)
+                .padding(.trailing, hovering && (speaker || media) ? 23 : 0)
             }
         }
         .padding(.trailing, status || peeking ? 7 : 0)
@@ -3278,6 +3285,7 @@ private struct SideRow: View, Equatable {
         }
         .animation(Motion.quick, value: nav.loading)
         .animation(Motion.quick, value: speaker)
+        .animation(Motion.quick, value: media)
         .animation(Motion.quick, value: tab.blockedPopups.isEmpty)
         .animation(Motion.quick, value: tab.translation == nil)
         .animation(Motion.quick, value: peeking)

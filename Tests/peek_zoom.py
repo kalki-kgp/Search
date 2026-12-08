@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A peek opens at the page zoom from Settings, or the site's own (#691).
+"""A peek opens at the page zoom from Settings (#691).
 
 Build first (`./build.sh`), then `python3 Tests/peek_zoom.py`. It uses the
 split suite's harness: started hidden, no window made or shown, everything
@@ -37,11 +37,12 @@ try:
     t.ok("a peek opens at the default zoom from Settings", z is not None and abs(z - 1.25) < 0.01, z)
     sv.cmd({"do": "peek", "url": "close"}); time.sleep(0.5)
 
-    # A site with a zoom of its own keeps it in a peek, as in a tab.
+    # Zoom is a tab's own (Tab.ownZoom), not its site's: a size once kept
+    # for a site, as before, is not taken up.
     subprocess.run(["defaults", "write", sv.SUITE, "zoom.localhost", "-float", "0.9"])
     sv.cmd({"do": "peek", "url": f"{OTHER}/own"})
     z = peek_zoom()
-    t.ok("a peek opens at the site's own zoom", z is not None and abs(z - 0.9) < 0.01, z)
+    t.ok("a peek opens at Settings' zoom, not a size kept for its site", z is not None and abs(z - 1.25) < 0.01, z)
     sv.cmd({"do": "peek", "url": "close"}); time.sleep(0.5)
 finally:
     sv.finish()
