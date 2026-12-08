@@ -9,8 +9,8 @@ shown or brought forward, everything removed afterwards.
 Checked through the bench (`icons` with "opened", which holds the titles out
 as the pointer on the icons does): with ⌘S having made the column icons only,
 the titles come in the room beside the tiles, back, forward and reload go
-in a row beside the lights and the rows rise into the room their stack took
-(every tile the same across and in size), and a pinned square's name is
+in a row beside the lights with the page's address under them, every tile
+stays where it was, and a pinned square's name is
 beside its square, which keeps its cell across. The hover that opens them, and
 the grace before they go, are the fold's own and are checked in
 `swift test --filter FoldIconsEdgeTests`; this is the drawn result, in the
@@ -68,14 +68,11 @@ try:
     t.ok("opened: the window's buttons in a row", len(r["lights"]) == 3 and len({y for _, y in r["lights"]}) == 1
          and r["lights"][0][0] < r["lights"][1][0] < r["lights"][2][0], r["lights"])
     t.ok("opened: the same tiles", set(wide) == set(shut), sorted(wide))
-    # Back, forward and reload go in a row beside the lights, and the rows
-    # rise into the room their stack took: every tile the same across and
-    # in size, all of them up by the same amount.
-    rises = {round(shut[x][1] - wide[x][1], 1) for x in shut if x in wide}
-    across = [x for x in shut if x in wide and (wide[x][0], wide[x][2], wide[x][3]) != (shut[x][0], shut[x][2], shut[x][3])]
-    t.ok("opened: every tile the same across, the same size", not across,
-         [(x, shut[x], wide.get(x)) for x in across])
-    t.ok("opened: the tiles all rise by the doors' stack", len(rises) == 1 and next(iter(rises)) > 40, rises)
+    # Back, forward and reload go in a row beside the lights, the page's
+    # address under them, and the rows stay where they were: a tab the
+    # pointer is going for doesn't move under it.
+    moved = [x for x in shut if x in wide and wide[x] != shut[x]]
+    t.ok("opened: every tile in the same place", not moved, [(x, shut[x], wide.get(x)) for x in moved])
 
     titles = frames(r["titles"])
     t.ok("opened: a title beside every tab", all(x in titles for x in pages), (pages, sorted(titles)))

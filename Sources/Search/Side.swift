@@ -163,8 +163,20 @@ struct SideBar: View {
     /// three doors under it.
     private var top: CGFloat {
         !icons ? Metrics.strip + (helmBelow ? SideBar.helmRow : 0)
-            : !strip ? lightsBand + (prefs.toolbar || titled ? 0 : Metrics.helmDoors(prefs) + 4 + 26 + 8)
+            : !strip ? iconHead
             : lightsBand + (stripUp ? stackedDoors : 0)
+    }
+    /// The icons' head, shut or opened, one height: shut, the three doors
+    /// one above the other and the permissions button; opened, the lights'
+    /// row and the page's address under it. The rows below never move as
+    /// the column opens, so a tab the pointer is going for stays put.
+    private var iconHead: CGFloat {
+        let shut = 8 + (prefs.toolbar ? 0 : Metrics.helmDoors(prefs) + 4 + CaptureCorner.width + 8)
+        return max(shut, Metrics.strip + (prefs.toolbar ? 0 : prefs.sideRow + 12))
+    }
+    /// What the shut head draws: its margin, the doors, the button.
+    private var shutDrawn: CGFloat {
+        lightsBand + (prefs.toolbar ? 0 : Metrics.helmDoors(prefs) + 4 + CaptureCorner.width + 8)
     }
     private var innerEdge: Alignment { onRight ? .leading : .trailing }
 
@@ -349,14 +361,27 @@ struct SideBar: View {
                     if titled, !strip {
                         // Opened over the page from the icons: the lights
                         // back in a row, the three doors right of them, as
-                        // the column has them with titles.
-                        HStack(spacing: 0) {
-                            Color.clear.frame(width: browser.lightsAway ? 0 : Metrics.sideLights)
-                            if !prefs.toolbar { Helm(browser: browser).transition(.opacity) }
-                            CaptureCorner(browser: browser).padding(.leading, 4)
-                            Spacer(minLength: 0)
+                        // the column has them with titles; and in the room
+                        // the shut doors took, the page's address, so the
+                        // rows stay where they were.
+                        VStack(alignment: .leading, spacing: 0) {
+                            HStack(spacing: 0) {
+                                Color.clear.frame(width: browser.lightsAway ? 0 : Metrics.sideLights)
+                                if !prefs.toolbar { Helm(browser: browser).transition(.opacity) }
+                                CaptureCorner(browser: browser).padding(.leading, 4)
+                                Spacer(minLength: 0)
+                            }
+                            .frame(height: lightsBand)
+                            if !prefs.toolbar {
+                                AddressLine(browser: browser, height: prefs.sideRow, trailing: nil)
+                                    .frame(maxHeight: .infinity)
+                                    // Its suggestions hang over the rows below.
+                                    .zIndex(1)
+                                    .transition(.opacity)
+                            }
                         }
-                        .frame(height: lightsBand)
+                        .frame(height: iconHead, alignment: .top)
+                        .zIndex(1)
                     } else {
                         // Shut, no lights (put away, Lights, tucked) and the
                         // three doors one above the other; the strip keeps
@@ -374,6 +399,8 @@ struct SideBar: View {
                                 .padding(.bottom, 8)
                         }
                     }
+                    // Shut, as tall as opened (iconHead): see top.
+                    if !titled, !strip { Color.clear.frame(height: max(0, iconHead - shutDrawn)) }
                 } else {
                     HStack(spacing: 0) {
                         Color.clear.frame(width: lights)
