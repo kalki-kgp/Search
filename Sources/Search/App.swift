@@ -1731,10 +1731,11 @@ struct ContentView: View {
             window.isExcludedFromWindowsMenu = false
         }
         window.tabbingMode = .disallowed
-        // Search's own zoom into and out of full screen, in place of macOS's
-        // crossfade. Again on each setup: should SwiftUI have put its own
-        // delegate back, that one goes behind the transition anew.
-        FullScreenTransition.adopt(window)
+        // macOS's own animation into and out of full screen, not Search's
+        // zoom (FullScreenTransition): the zoom set the window's real frame
+        // every frame, the column, the card and the page laid out afresh
+        // each time, 35 to 90 ms a frame on an M1 at 100 Hz, where macOS
+        // slides a picture of the window (Instruments, Animation Hitches).
         // No picture of the window for macOS's state restoration: Search
         // brings its windows back itself, from its own files. AppKit drew
         // one a while after launch and after each change, a buffer the
