@@ -3065,15 +3065,19 @@ private struct SideRow: View, Equatable {
                     // The site's icon, or with Letters its letter: beside the
                     // title either way, as Settings says (#919).
                     if !tab.isBlank {
-                        Mark(icon: prefs.glyph == .icons ? tab.icon : nil, letter: tab.monogram, size: prefs.roomyTabs ? 17 : 15,
-                             dim: putAway || dim, contrast: prefs.highContrastText)
-                            .modifier(SleepMoon(visible: interactive && tab.showsSleepMoon))
-                            // A coding agent at work here: a dot on the
-                            // icon's corner, the row as it was.
-                            .overlay(alignment: .bottomTrailing) { AgentMark(tab: tab) }
-                            // A pinned row away from its page: the icon takes
-                            // it back (PinIconHome).
-                            .modifier(PinIconHome(browser: browser, tab: tab, enabled: interactive))
+                        // Playing: the pointer on the icon brings its pause
+                        // and volume in its place (TabMedia.swift).
+                        MediaMark(tab: tab, enabled: interactive) {
+                            Mark(icon: prefs.glyph == .icons ? tab.icon : nil, letter: tab.monogram, size: prefs.roomyTabs ? 17 : 15,
+                                 dim: putAway || dim, contrast: prefs.highContrastText)
+                                .modifier(SleepMoon(visible: interactive && tab.showsSleepMoon))
+                                // A coding agent at work here: a dot on the
+                                // icon's corner, the row as it was.
+                                .overlay(alignment: .bottomTrailing) { AgentMark(tab: tab) }
+                                // A pinned row away from its page: the icon takes
+                                // it back (PinIconHome).
+                                .modifier(PinIconHome(browser: browser, tab: tab, enabled: interactive))
+                        }
                         // Away from its page, with Settings › Spaces & Pins › A
                         // slash on a pinned row away from its page: a slash
                         // between the icon, which is the way back, and where

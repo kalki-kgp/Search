@@ -1245,10 +1245,14 @@ private struct TabPill: View, Equatable {
                     .frame(height: 16)
             } else {
                 if !tab.isBlank {
-                    Mark(icon: prefs.glyph == .icons ? tab.icon : nil, letter: tab.monogram, size: Metrics.tabMark, dim: dim,
-                         contrast: prefs.highContrastText)
-                        .modifier(SleepMoon(visible: tab.showsSleepMoon))
-                        .overlay(alignment: .bottomTrailing) { AgentMark(tab: tab) }
+                    // Playing: the pointer on the icon brings its pause and
+                    // volume in its place (TabMedia.swift).
+                    MediaMark(tab: tab, enabled: span >= 120) {
+                        Mark(icon: prefs.glyph == .icons ? tab.icon : nil, letter: tab.monogram, size: Metrics.tabMark, dim: dim,
+                             contrast: prefs.highContrastText)
+                            .modifier(SleepMoon(visible: tab.showsSleepMoon))
+                            .overlay(alignment: .bottomTrailing) { AgentMark(tab: tab) }
+                    }
                 }
                 if (tab.bench && !tab.agent) || tab.agentDrives || tab.agentLooking {
                     // A script's tab, not yours.
@@ -1507,7 +1511,9 @@ struct Carried: ViewModifier {
                     .updating($carrying) { _, carrying, _ in carrying = true }
                     .onChanged { value in
                         if !held {
-                            guard !escaped else { return }
+                            // Not from a press the tab's own controls took:
+                            // the volume's slider is dragged, not the tab.
+                            guard !escaped, !CloseClick.holds else { return }
                             held = true
                             from = index
                             start = Carried.leading(of: index, in: steps)
@@ -2640,6 +2646,11 @@ struct CloseClick: NSViewRepresentable {
 
     /// A press of the left button somewhere else: no cross's click is under way.
     static func pressed() { claimed = nil; released = nil }
+
+    /// Another of the tab's own controls took the press (TabMedia.swift):
+    /// the tab stands back from it as from the cross's.
+    static func claim(_ event: NSEvent) { claimed = event.timestamp; released = nil }
+    static func letGo(_ event: NSEvent) { released = event.timestamp }
 
     let armed: Bool
     /// The tab whose cross it is, for the bench to find it by.

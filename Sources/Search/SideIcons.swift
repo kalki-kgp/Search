@@ -145,9 +145,41 @@ struct IconTileRow<Content: View>: View {
                     }
                     .contextMenu { if interactive { TabMenu(browser: browser, tab: tab, close: close) } }
                     .transition(.opacity)
+                // At the row's end, as on a row with its title: the pause
+                // and the volume while something plays (TabMedia.swift), and
+                // the cross under the pointer.
+                HStack(spacing: 4) {
+                    if interactive, TabMedia.has(tab) {
+                        TabMediaControls(tab: tab).transition(.opacity)
+                    }
+                    if interactive, rowHovering, closable {
+                        Image(systemName: RowCross.symbol(pinned: tab.pin != nil, deletes: prefs.pinCrossDeletes))
+                            .font(.system(size: 8, weight: .semibold))
+                            .foregroundStyle(Palette.muted)
+                            .frame(width: 15, height: 15)
+                            .background(Palette.ink.opacity(0.07), in: Circle())
+                            .overlay {
+                                CloseClick(armed: true, tab: tab.id) {
+                                    if tab.pin != nil && prefs.pinCrossDeletes { browser.deletePin(tab) } else { close() }
+                                }
+                                .frame(width: 24, height: 24)
+                            }
+                            .transition(.opacity)
+                    }
+                }
+                .padding(.trailing, 8)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .onHover { rowHovering = $0 }
+        .animation(Motion.quick, value: rowHovering)
+    }
+
+    @State private var rowHovering = false
+
+    /// A pin already put down has nothing to put down (RowCross).
+    private var closable: Bool {
+        RowCross.shows(pinned: tab.pin != nil, asleep: tab.asleep, deletes: prefs.pinCrossDeletes)
     }
 }
 

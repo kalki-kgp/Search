@@ -915,6 +915,12 @@ final class Tab: ObservableObject, Identifiable, HandsKeysBack {
     /// next, so it is set on a view built new before that view begins loading
     /// the tab's page (see build()).
     @Published var muted = false
+    /// Its own volume, from the slider by its icon (TabMedia.swift): nil
+    /// until the slider is touched, and until then a page's volume is its
+    /// own and nothing of it reaches the page.
+    @Published private(set) var volume: CGFloat?
+    /// The next documents' scripts brought up to the slider once it rests.
+    private var volumeArming: DispatchWorkItem?
     /// An extension is recording from this tab's page (see RecordingIndicator).
     @Published var recording = false
     /// A coding agent is working in this tab now (AgentControl): a dot on
@@ -1719,6 +1725,10 @@ final class Tab: ObservableObject, Identifiable, HandsKeysBack {
             scripts.append(WKUserScript(source: benchEarly, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page))
         }
         add(PopupGestureRelay.script, .atDocumentStart, mainFrameOnly: false, in: Web.world)
+        // The tab's own volume, once its slider set one (TabMedia.swift);
+        // every frame, for embedded players, in the page's world so its own
+        // play() calls are the ones that meet it.
+        if let volume { add(TabMedia.volume(volume), .atDocumentStart, mainFrameOnly: false, in: .page) }
         // Every frame: videos are embedded more often than not (Speed.swift).
         if Speed.on { add(Speed.watch, .atDocumentStart, mainFrameOnly: false, in: .page) }
         // Only while videos wait for a click; every frame, for embedded
@@ -3045,6 +3055,26 @@ final class Tab: ObservableObject, Identifiable, HandsKeysBack {
             self.suspended = true
             built.setAllMediaPlaybackSuspended(true) {}
         }
+    }
+
+    /// The slider's volume, on what plays now in the page and each frame
+    /// that played, and on whatever plays in the documents after it.
+    func setVolume(_ value: CGFloat) {
+        let level = max(0, min(1, value))
+        volume = level
+        guard let built else { return }
+        Store.interacted(with: built)
+        let script = TabMedia.volume(level)
+        for frame in media.frames {
+            built.evaluateJavaScript(script, in: frame, in: .page) { _ in }
+        }
+        built.evaluateJavaScript(script, in: nil, in: .page) { _ in }
+        // Once the drag rests: the scripts sent again for every step of it
+        // were the whole set each time.
+        volumeArming?.cancel()
+        let arming = DispatchWorkItem { [weak self] in self?.rearm() }
+        volumeArming = arming
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: arming)
     }
 
     /// The player's play: what its pause stopped, playing again — WebKit's
