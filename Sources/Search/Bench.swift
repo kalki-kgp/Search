@@ -1240,8 +1240,7 @@ final class Bench {
             guard let tab = page(request, in: browser), let selector = request["selector"] as? String else { answer(missing(request)); return }
             house(tab)
             snap(tab, selector) {
-                // "button": "middle" clicks with the middle button.
-                self.tap(tab, selector, mods: request["mods"] as? [String] ?? [], middle: request["button"] as? String == "middle") { error, point in
+                self.tap(tab, selector, mods: request["mods"] as? [String] ?? []) { error, point in
                     if let error { answer(Bench.refusal(error)); return }
                     self.after(tab, how: "tap") { brief in answer(["ok": true, "how": "tap", "at": point, "after": brief]) }
                 }
@@ -2145,22 +2144,18 @@ final class Bench {
                 if pressed.contains(where: { PageView.same($0, event) }) { resent += 1 }
                 return event
             }
-            // "code": one key by its code (51 is ⌫), with "mods" held:
-            // shift, option, command, control.
-            if let code = request["code"] as? Int {
-                var flags: NSEvent.ModifierFlags = []
-                for name in request["mods"] as? [String] ?? [] {
-                    switch name {
-                    case "shift": flags.insert(.shift)
-                    case "option": flags.insert(.option)
-                    case "command": flags.insert(.command)
-                    case "control": flags.insert(.control)
-                    default: break
-                    }
+            for character in text {
+                let chars = String(character)
+                for type in [NSEvent.EventType.keyDown, .keyUp] {
+                    guard let event = NSEvent.keyEvent(
+                        with: type, location: .zero, modifierFlags: [],
+                        timestamp: ProcessInfo.processInfo.systemUptime,
+                        windowNumber: view.window?.windowNumber ?? 0, context: nil,
+                        characters: chars, charactersIgnoringModifiers: chars,
+                        isARepeat: false, keyCode: Bench.keyCode(for: character)
+                    ) else { continue }
+                    if type == .keyDown { pressed.append(event); view.keyDown(with: event) } else { view.keyUp(with: event) }
                 }
-                _ = PageHands.key(view, code: UInt16(code), characters: text, flags: flags) { pressed.append($0) }
-            } else {
-                PageHands.type(text, into: view) { pressed.append($0) }
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                 if let watch { NSEvent.removeMonitor(watch) }
@@ -8741,8 +8736,7 @@ final class Bench {
     /// land on a cookie banner is refused rather than said to be done.
     /// Pressed and let go by PageHands, which takes the page's zoom into
     /// account.
-    private func tap(_ tab: Tab, _ selector: String, mods: [String], middle: Bool = false,
-                     _ done: @escaping @MainActor (String?, [Int]) -> Void) {
+    private func tap(_ tab: Tab, _ selector: String, mods: [String], _ done: @escaping @MainActor (String?, [Int]) -> Void) {
         let view = tab.web
         view.evaluateJavaScript(Bench.locate(selector), in: nil, in: Bench.world(for: selector)) { result in
             MainActor.assumeIsolated {
@@ -8751,7 +8745,9 @@ final class Bench {
                     done((value as? String) ?? "nothing matches \(selector)", [])
                     return
                 }
-                guard view.window != nil else { done("that tab has no window to click in", []); return }
+                guard let window = view.window else { done("that tab has no window to click in", []); return }
+                let local = NSPoint(x: point[0], y: view.isFlipped ? point[1] : view.bounds.height - point[1])
+                let spot = view.convert(local, to: nil)
                 // Held while clicking: "shift", "cmd", "opt".
                 var held: NSEvent.ModifierFlags = []
                 for name in mods {
@@ -8759,9 +8755,14 @@ final class Bench {
                     if name == "cmd" { held.insert(.command) }
                     if name == "opt" { held.insert(.option) }
                 }
-                guard PageHands.click(view, at: point, held: held, middle: middle) else {
-                    done("that tab has no window to click in", [])
-                    return
+                for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                    guard let event = NSEvent.mouseEvent(
+                        with: type, location: spot, modifierFlags: held,
+                        timestamp: ProcessInfo.processInfo.systemUptime,
+                        windowNumber: window.windowNumber, context: nil,
+                        eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0
+                    ) else { continue }
+                    if type == .leftMouseDown { view.mouseDown(with: event) } else { view.mouseUp(with: event) }
                 }
                 done(nil, point.map { Int($0) })
             }
