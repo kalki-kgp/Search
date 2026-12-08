@@ -1077,7 +1077,12 @@ struct Fold: View {
         // Not from the corner where full screen brings the window's buttons.
         let corner = window.styleMask.contains(.fullScreen) && size.height - point.y < Fold.fullScreenCorner
         let popup = if #available(macOS 15.4, *) { ExtensionPopup.shared.isUp } else { false }
-        let open = Fold.iconsOpen(opened: prefs.iconsOpened, over: inWindow && !corner && (front || top == window.windowNumber),
+        // Shut, only the rows open it: back, forward, reload and the
+        // permissions button above them, and the doors at the foot, are
+        // clicked where they are, and opening moved them out from under the
+        // pointer on its way to them. Open, the whole column keeps it open.
+        let onRows = prefs.iconsOpened || Fold.onIconRows(point, rows: iconRows(in: window))
+        let open = Fold.iconsOpen(opened: prefs.iconsOpened, over: inWindow && !corner && onRows && (front || top == window.windowNumber),
                                   distance: distance, width: prefs.columnWidth, pressed: NSEvent.pressedMouseButtons,
                                   holding: onOwnPanel || popup || holding || pointer.edgeHeld
                                       || browser.editingTab != nil || Bench.iconsHeld)
@@ -1095,6 +1100,23 @@ struct Fold: View {
             leaving = going
             DispatchQueue.main.asyncAfter(deadline: .now() + Fold.grace, execute: going)
         }
+    }
+
+    /// The column's rows (pins, tabs, the new tab's plus) in the window's
+    /// own coordinates, as `point` is: nil before they are laid out.
+    private func iconRows(in window: NSWindow) -> NSRect? {
+        guard let rows = browser.columnRows, rows.height > 0,
+              let slot = Browsers.slot(of: window),
+              let view = slot.shown.first(where: { $0.browser === browser }) else { return nil }
+        return view.convert(rows, to: nil)
+    }
+
+    /// Whether the pointer, in the window's coordinates, is level with the
+    /// column's rows rather than the doors above or below them. Not known
+    /// yet, anywhere counts, as before.
+    static func onIconRows(_ point: NSPoint, rows: NSRect?) -> Bool {
+        guard let rows, rows.height > 0 else { return true }
+        return point.y >= rows.minY && point.y < rows.maxY
     }
 
     static func frontColumn(sidebar: Bool, key: Bool, main: Bool) -> Bool {
