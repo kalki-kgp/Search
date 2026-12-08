@@ -1057,6 +1057,17 @@ final class Bench {
             if let cover = tab.cover { out["cover"] = NSStringFromSize(cover.size) }
             answer(out)
 
+        case "volume":
+            // A tab's own volume, as the slider by its icon sets it
+            // (TabMedia.swift). With "level", set first: a test run only.
+            guard let tab = page(request, in: browser) else { answer(missing(request)); return }
+            if let level = request["level"] as? Double {
+                guard Store.testing else { answer(["error": "volume's level only works on a --test run"]); return }
+                tab.setVolume(CGFloat(level))
+            }
+            answer(["volume": tab.volume.map { Double($0) } ?? NSNull(), "muted": tab.muted,
+                    "noisy": tab.noisy, "stilled": tab.stilled, "controls": TabMedia.has(tab)])
+
         case "player":
             // What plays in another tab, at the foot of the sidebar
             // (Player.swift): the tab it is for, and whether it was paused
@@ -4563,7 +4574,17 @@ final class Bench {
                         return ["id": short, "frame": [frame.minX, frame.minY, frame.width, frame.height].map(Double.init)]
                     }.sorted { (($0["frame"] as? [Double])?[1] ?? 0) < (($1["frame"] as? [Double])?[1] ?? 0) }
                 }
+                // "path": a picture of the column as drawn, for a look at it.
+                var saved = ""
+                if let path = request["path"] as? String, let view = (browser.window ?? Links.window)?.contentView {
+                    let strip = NSRect(x: 0, y: 0, width: min(view.bounds.width, browser.prefs.columnWidth + 20), height: view.bounds.height)
+                    if let picture = view.bitmapImageRepForCachingDisplay(in: strip) {
+                        view.cacheDisplay(in: strip, to: picture)
+                        if (try? picture.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))) != nil { saved = path }
+                    }
+                }
                 answer([
+                    "saved": saved,
                     "on": browser.prefs.iconColumn, "layout": browser.prefs.tabsLayout.rawValue,
                     "opened": browser.prefs.iconsOpened,
                     "columnWidth": Double(browser.prefs.columnWidth), "sideWidth": Double(browser.prefs.sideWidth),
@@ -7483,7 +7504,7 @@ final class Bench {
             answer(["error": "unknown command “\(verb)”", "commands": [
                 "tabs", "open", "cookies", "go", "openmark", "tiles", "close", "wait", "sleep", "select", "text", "nowplaying", "agent", "kept", "eval", "picturemenu", "click", "type", "submit", "shot", "snap", "probe", "key", "textcheck", "resize", "hit", "pointer", "film", "float", "window", "pages", "picture", "pdf", "place", "group", "tospace", "field", "bookmark", "marks", "menu", "keyeq", "fill", "pin", "middle", "windows", "alive", "quit", "towindow", "news", "pull", "magnify", "wheel", "notches", "space", "split", "strip", "column", "fold", "consent", "devtools", "update", "site", "little", "ui", "import", "import-preview", "import-file", "import-file-start", "import-file-status", "import-file-cancel", "remove-folder", "passwords", "accounts", "find", "answer", "visible", "seam", "ai", "notifications", "popups", "suggest", "translate", "profile", "settings",
 
-                "tabs", "open", "cookies", "go", "openmark", "tiles", "close", "wait", "sleep", "select", "text", "nowplaying", "player", "agent", "eval", "click", "type", "submit", "shot", "snap", "probe", "key", "textcheck", "resize", "hit", "pointer", "film", "float", "window", "pages", "picture", "pdf", "place", "group", "tospace", "field", "bookmark", "marks", "menu", "keyeq", "fill", "pin", "middle", "windows", "alive", "quit", "towindow", "news", "pull", "magnify", "wheel", "notches", "space", "split", "strip", "column", "fold", "consent", "devtools", "update", "site", "little", "ui", "import", "import-preview", "import-file", "import-file-start", "import-file-status", "import-file-cancel", "remove-folder", "passwords", "accounts", "find", "answer", "visible", "seam", "ai", "notifications", "popups", "suggest", "translate", "profile", "settings",
+                "tabs", "open", "cookies", "go", "openmark", "tiles", "close", "wait", "sleep", "select", "text", "nowplaying", "player", "volume", "agent", "eval", "click", "type", "submit", "shot", "snap", "probe", "key", "textcheck", "resize", "hit", "pointer", "film", "float", "window", "pages", "picture", "pdf", "place", "group", "tospace", "field", "bookmark", "marks", "menu", "keyeq", "fill", "pin", "middle", "windows", "alive", "quit", "towindow", "news", "pull", "magnify", "wheel", "notches", "space", "split", "strip", "column", "fold", "consent", "devtools", "update", "site", "little", "ui", "import", "import-preview", "import-file", "import-file-start", "import-file-status", "import-file-cancel", "remove-folder", "passwords", "accounts", "find", "answer", "visible", "seam", "ai", "notifications", "popups", "suggest", "translate", "profile", "settings",
             ]])
         }
     }

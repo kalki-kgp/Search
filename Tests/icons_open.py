@@ -8,9 +8,10 @@ shown or brought forward, everything removed afterwards.
 
 Checked through the bench (`icons` with "opened", which holds the titles out
 as the pointer on the icons does): with ⌘S having made the column icons only,
-the titles come in the room beside the tiles and nothing down the column
-moves — every tile keeps its place and its size, and a pinned square's name
-is beside its square, which keeps its cell. The hover that opens them, and
+the titles come in the room beside the tiles, back, forward and reload go
+in a row beside the lights and the rows rise into the room their stack took
+(every tile the same across and in size), and a pinned square's name is
+beside its square, which keeps its cell across. The hover that opens them, and
 the grace before they go, are the fold's own and are checked in
 `swift test --filter FoldIconsEdgeTests`; this is the drawn result, in the
 built app.
@@ -56,22 +57,27 @@ try:
     shut = frames(r["tiles"])
     t.ok("start: a tile for every tab", all(x in shut for x in pages), (pages, sorted(shut)))
 
-    # Opened over the page: the titles come, the tiles stay exactly as they
-    # were, and so does the square's name beside its square.
+    # Opened over the page: the titles come beside the tiles, and the
+    # square's name beside its square.
     r = icons(opened=True)
     t.ok("opened: the titles are out", r["opened"] is True, r["opened"])
     t.ok("opened: the column has its full width", r["on"] is False and r["columnWidth"] == r["sideWidth"] and r["columnWidth"] >= 176, r)
     wide = frames(r["tiles"])
     t.ok("opened: the same tiles", set(wide) == set(shut), sorted(wide))
-    moved = [x for x in shut if wide.get(x) != shut[x]]
-    t.ok("opened: every tile in the same place, the same size", not moved,
-         [(x, shut[x], wide.get(x)) for x in moved])
+    # Back, forward and reload go in a row beside the lights, and the rows
+    # rise into the room their stack took: every tile the same across and
+    # in size, all of them up by the same amount.
+    rises = {round(shut[x][1] - wide[x][1], 1) for x in shut if x in wide}
+    across = [x for x in shut if x in wide and (wide[x][0], wide[x][2], wide[x][3]) != (shut[x][0], shut[x][2], shut[x][3])]
+    t.ok("opened: every tile the same across, the same size", not across,
+         [(x, shut[x], wide.get(x)) for x in across])
+    t.ok("opened: the tiles all rise by the doors' stack", len(rises) == 1 and next(iter(rises)) > 40, rises)
 
     titles = frames(r["titles"])
     t.ok("opened: a title beside every tab", all(x in titles for x in pages), (pages, sorted(titles)))
     off = []
     for x in pages:
-        tile, title = shut.get(x), titles.get(x)
+        tile, title = wide.get(x), titles.get(x)
         if tile is None or title is None:
             continue
         # The column's left margin, the tile, its air, then the name: to the

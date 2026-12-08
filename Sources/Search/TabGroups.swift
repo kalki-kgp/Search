@@ -93,6 +93,9 @@ struct GroupHeading: View {
     /// In the column of icons (SideIcons.swift): the name's first letter in
     /// a short heading, the name itself in its tooltip.
     var compact = false
+    /// The column of icons opened over the page: its whole name in the same
+    /// short heading, now that there is room for it, nothing moved.
+    var named = false
 
     @State private var draft = ""
     @State private var hovering = false
@@ -146,15 +149,18 @@ struct GroupHeading: View {
 
     /// The column of icons' heading: the letter, a fold mark beside it.
     private var short: some View {
-        HStack(spacing: 2) {
-            Text(group.name.first.map { String($0).uppercased() } ?? "•")
-                .font(.system(size: 9.5, weight: .semibold))
+        HStack(spacing: named ? 4 : 2) {
+            Text(named ? group.name : group.name.first.map { String($0).uppercased() } ?? "•")
+                .font(.system(size: named ? 11 : 9.5, weight: .semibold))
+                .lineLimit(1)
+                .truncationMode(.tail)
             Image(systemName: "chevron.down")
                 .font(.system(size: 6.5, weight: .bold))
                 .rotationEffect(.degrees(group.collapsed ? -90 : 0))
         }
         .foregroundStyle(titleColour(hovering: hovering))
-        .frame(maxWidth: .infinity)
+        .padding(.horizontal, named ? 10 : 0)
+        .frame(maxWidth: .infinity, alignment: named ? .leading : .center)
         .frame(height: Self.compactHeight)
         .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
             .fill(dropping ? greys.wash : (hovering ? greys.hover : greys.tile)))

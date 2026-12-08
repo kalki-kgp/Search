@@ -155,7 +155,7 @@ struct SideBar: View {
     /// three doors under it.
     private var top: CGFloat {
         !icons ? Metrics.strip + (helmBelow ? SideBar.helmRow : 0)
-            : !strip ? lightsBand + (prefs.toolbar ? 0 : Metrics.helmDoors(prefs) + 8)
+            : !strip ? lightsBand + (prefs.toolbar || titled ? 0 : Metrics.helmDoors(prefs) + 8)
             : lightsBand + (stripUp ? stackedDoors : 0)
     }
     private var innerEdge: Alignment { onRight ? .leading : .trailing }
@@ -339,15 +339,26 @@ struct SideBar: View {
                     // The lights stacked in their band (Lights, vertical),
                     // the three doors one above the other under them.
                     Color.clear.frame(height: lightsBand)
+                        // Opened over the page from the icons, the doors
+                        // go in a row beside the stacked lights, level with
+                        // the first, and the rows rise into the room the
+                        // stack left: the width is there, and the stack
+                        // left a band of nothing beside it.
+                        .overlay(alignment: .topLeading) {
+                            if titled, !strip, !prefs.toolbar {
+                                Helm(browser: browser)
+                                    .padding(.leading, Metrics.iconColumn)
+                                    .frame(height: 28)
+                                    .padding(.top, Lights.stackTop - 14)
+                                    .transition(.opacity)
+                            }
+                        }
                     if stripUp {
                         foot
-                    } else if !strip, !prefs.toolbar {
-                        // Opened over the page from the icons, the doors keep
-                        // their column: they move neither across nor down as
-                        // the titles come (idea 1604).
+                    } else if !strip, !prefs.toolbar, !titled {
                         Helm(browser: browser, vertical: true)
-                            .frame(maxWidth: titled ? Metrics.iconColumn - 20 : .infinity)
                             .padding(.bottom, 8)
+                            .transition(.opacity)
                     }
                 } else {
                     HStack(spacing: 0) {
@@ -1193,7 +1204,7 @@ struct SideBar: View {
                     .padding(.leading, CGFloat(depth) * PinFolderHeading.indent)
             }
         case .heading(let group):
-            GroupHeading(browser: browser, group: group, compact: icons)
+            GroupHeading(browser: browser, group: group, compact: icons, named: titled)
         case .tab(let tab, let group):
             // Set in under its heading and dimmed when it holds no page, as
             // the column's own rows are (groupRows, SideRow.putAway), so
@@ -1978,7 +1989,7 @@ struct SideBar: View {
     private func groupBlock(_ group: TabGroup, members: [Tab], ghost: Tab?) -> some View {
         VStack(spacing: SideBar.gap) {
             // Its drop frame worked out from the plan (dropFrames), not read.
-            GroupHeading(browser: browser, group: group, compact: icons)
+            GroupHeading(browser: browser, group: group, compact: icons, named: titled)
             groupRows(group, members: members, ghost: ghost)
         }
         .background(alignment: .top) {

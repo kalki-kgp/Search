@@ -12,6 +12,7 @@ import SwiftUI
 // volume is a level of the tab's own (Tab.setVolume): nothing reaches the
 // page until the slider is touched.
 
+@MainActor
 enum TabMedia {
     /// The level on every media element of the document, and on every one
     /// that starts playing after, in shadow roots and out of the page too:
