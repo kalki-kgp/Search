@@ -49,6 +49,13 @@ enum Lender {
         return entitlements["com.apple.developer.web-browser.public-key-credential"] as? Bool == true
     }
 
+    /// Where on the site the browser runs a request from, lightest first:
+    /// small files most sites serve from their own origin, then a page that
+    /// isn't there (most sites answer it themselves), then the front page.
+    static func landings(for origin: String) -> [String] {
+        ["/robots.txt", "/favicon.ico", "/.well-known/search-passkey", "/"].map { origin + $0 }
+    }
+
     /// The one running, so a newer request or the page giving up ends it.
     private static var running: Ceremony?
 
@@ -179,7 +186,6 @@ private final class Ceremony {
         // The browser is closed by force, so it would bring the last page
         // back beside the new one: nothing of the last run is kept.
         try? files.removeItem(at: Ceremony.profile.appendingPathComponent("Default/Sessions"))
-        let page = origin + "/robots.txt"
         let size = (width: 560, height: 520)
         let screen = (NSApp.keyWindow?.screen ?? NSScreen.main ?? NSScreen.screens.first)?.frame ?? .zero
         // Chromium measures from the top left of the main screen, AppKit from its bottom left.
@@ -195,7 +201,9 @@ private final class Ceremony {
             // window at all (headless) the sheet never comes up. A plain
             // window, not --app: in an app window Brave offers only a USB
             // security key, never the passkeys in iCloud Keychain.
-            "--window-size=\(size.width),\(size.height)", "--window-position=\(Int(spot.x)),\(Int(spot.y))", page,
+            // Blank first: the page on the site is loaded over DevTools, below,
+            // where it can be seen to land somewhere else and another tried.
+            "--window-size=\(size.width),\(size.height)", "--window-position=\(Int(spot.x)),\(Int(spot.y))", "about:blank",
         ]
         let process = Process()
         process.executableURL = browser
@@ -216,12 +224,12 @@ private final class Ceremony {
         }
         guard let port, !ended else { return nil }
 
-        // The page's own connection, once it is on the origin and loaded.
+        // The window's page: the blank one it opened with.
         var target: URL?
         for _ in 0..<100 where !ended {
             if let (data, _) = try? await URLSession.shared.data(from: URL(string: "http://127.0.0.1:\(port)/json/list")!),
                let list = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]],
-               let found = list.first(where: { $0["type"] as? String == "page" && ($0["url"] as? String)?.hasPrefix(origin + "/") == true }),
+               let found = list.first(where: { $0["type"] as? String == "page" }),
                let address = (found["webSocketDebuggerUrl"] as? String).flatMap(URL.init(string:)) {
                 target = address
                 break
@@ -233,29 +241,57 @@ private final class Ceremony {
         self.socket = socket
         socket.resume()
 
-        // Loaded, and still where it was sent: a site that redirects its
-        // robots.txt elsewhere would sign for somewhere else.
+        // A page of the site's own, loaded for real and still on the site:
+        // one that sends it elsewhere (AWS's sign-in sends its robots.txt to
+        // aws.amazon.com) would have the browser sign for somewhere else, so
+        // the next is tried.
         var ready = false
-        for _ in 0..<100 where !ended {
-            let state = await evaluate("location.origin + ' ' + document.readyState", on: socket, id: 1, waits: false) as? String
-            if state == origin + " complete" { ready = true; break }
-            try? await Task.sleep(for: .milliseconds(100))
+        for page in Lender.landings(for: origin) where !ended {
+            if await land(on: page, socket: socket) { ready = true; break }
         }
         guard ready, !ended else { return nil }
 
         guard let json = try? JSONSerialization.data(withJSONObject: request),
               let body = String(data: json, encoding: .utf8)
         else { return nil }
-        let answer = await evaluate("(\(Ceremony.script))(\(body))", on: socket, id: 2, waits: true) as? String
+        let answer = await evaluate("(\(Ceremony.script))(\(body))", on: socket, waits: true) as? String
         return answer.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
     }
 
+    /// Sends the page to an address and waits for the new document to load:
+    /// true if it is still on the origin, false as soon as it settles
+    /// somewhere else or doesn't load in ten seconds.
+    private func land(on page: String, socket: URLSessionWebSocketTask) async -> Bool {
+        // The document being left carries a mark, so its own "complete" isn't
+        // taken for the new one's.
+        _ = await evaluate("window.__searchLeaving = true", on: socket, waits: false)
+        // A page that can't be reached at all comes back as errorText.
+        guard let sent = await call("Page.navigate", ["url": page], on: socket), sent["errorText"] == nil else { return false }
+        for _ in 0..<100 where !ended {
+            let state = await evaluate("(window.__searchLeaving ? 'leaving' : location.origin) + ' ' + document.readyState",
+                                       on: socket, waits: false) as? String
+            if state == origin + " complete" { return true }
+            if let state, state.hasSuffix(" complete"), !state.hasPrefix("leaving ") { return false }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        return false
+    }
+
     /// Runtime.evaluate, with a gesture (WebAuthn wants one), and its value.
-    private func evaluate(_ expression: String, on socket: URLSessionWebSocketTask, id: Int, waits: Bool) async -> Any? {
-        let message: [String: Any] = [
-            "id": id, "method": "Runtime.evaluate",
-            "params": ["expression": expression, "awaitPromise": waits, "userGesture": true, "returnByValue": true],
-        ]
+    private func evaluate(_ expression: String, on socket: URLSessionWebSocketTask, waits: Bool) async -> Any? {
+        let result = await call("Runtime.evaluate",
+                                ["expression": expression, "awaitPromise": waits, "userGesture": true, "returnByValue": true],
+                                on: socket)
+        return (result?["result"] as? [String: Any])?["value"]
+    }
+
+    private var lastID = 0
+
+    /// One DevTools command and its result, nil if the connection went.
+    private func call(_ method: String, _ params: [String: Any], on socket: URLSessionWebSocketTask) async -> [String: Any]? {
+        lastID += 1
+        let id = lastID
+        let message: [String: Any] = ["id": id, "method": method, "params": params]
         guard let data = try? JSONSerialization.data(withJSONObject: message),
               (try? await socket.send(.string(String(decoding: data, as: UTF8.self)))) != nil
         else { return nil }
@@ -270,7 +306,8 @@ private final class Ceremony {
             guard let reply = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
                   reply["id"] as? Int == id
             else { continue }
-            return ((reply["result"] as? [String: Any])?["result"] as? [String: Any])?["value"]
+            if reply["error"] != nil { return nil }
+            return reply["result"] as? [String: Any] ?? [:]
         }
         return nil
     }
