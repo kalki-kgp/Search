@@ -172,6 +172,8 @@ Needs macOS 15.4 or later. Do this on a test world. Ids here are extension ids f
 
 Poll `extensions` until `busy` is `""`. Then read `loaded`, `errors`, and `reported` for that id.
 
+`ext-private ID on|off` (test only) lets one loaded extension into private tabs, or out. `extensions` reports it as `private`, which stays false for a manifest with `"incognito": "not_allowed"`. Only private tabs opened after some extension was let in carry extensions.
+
 `ext-press ID` opens its popup. While that popup is the one open, `ext-popup ID JS` runs JavaScript in it and `ext-shot ID PATH` writes a PNG. `ext-page ID [PATH]` opens one of its own pages in a bench tab, prints that tab id, and `eval` there runs with the extension's APIs. `ext-reload ID` loads it again. A folder extension is copied in fresh. `ext-pin ID [on|off]`, `ext-enable ID on|off`, and `ext-remove ID` change that world. `ext-answer yes|no|ask` (test only) answers later permission questions and lists what was asked.
 
 ## From an MCP client
@@ -179,6 +181,7 @@ Poll `extensions` until `busy` is `""`. Then read `loaded`, `errors`, and `repor
 `./bench-mcp` is the same bench as MCP tools, for an agent that has it registered (`claude mcp add search-bench -- /path/to/Search/bench-mcp`). It only drives test worlds it started itself: `open_session` with no world starts `build/Search.app` hidden in a fresh `agent-…` world and wipes it on `close_session`; with `world` it starts that test world and keeps it. A world that is already open, by `fresh.sh`, a test or anything else, gets `world_in_use`, and a second controller on the same world gets `world_busy`. Every request checks that the socket is still held by the process the session started; if not, `not_ours`.
 
 - `open_tab` returns a page handle (`p2`); `read_page` returns element handles (`p2.s1.e4`) with role, name, value and box. The next `read_page`, or the page going elsewhere, ends them: `stale_element` means read again.
+- `outline_page` is the same read in a few lines: a small page whole, a bigger one as what needs attention (dialogs, alerts, invalid fields, something over the page, the focused control) and then its sections (`§main`, `§history`, a list of rows) with their size and first words. `section` opens sections by id (`depth` for levels), `words` keeps only the controls and headings that say them. Its controls come with element handles like `read_page`'s, and either kind of read ends the other's. `read_section` gives a section's words (no handles, ends none); `find_in_page` says which sections hold some words. Start with `outline_page` on a big page and open what you need; `read_page` when you want every box.
 - `click` is a real click (the bench's `tap`) after checking the element is attached, visible and not covered (`obscured` names what covers it). `type` sets the field and reports `verified`; `keys: true` types real key events. Password and card fields are never read back.
 - `wait_for` takes `text`, `url`, `selector`, `role`, `name`, `gone`; with none, it waits for the load. A timeout is an error and repeats nothing.
 - `bench` sends any other socket request to the session's world, with a page handle allowed in `id`. `quit` is refused: close the session instead.

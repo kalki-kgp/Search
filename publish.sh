@@ -40,6 +40,15 @@ ditto -x -k "$FROM/appcast.json.zip" "$CHECK"
 codesign --verify -R='anchor apple generic and identifier "com.officecommun.search.appcast" and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13] and certificate leaf[subject.OU] = "7BYKA895MC"' "$CHECK/appcast.json" \
   || { rm -rf "$CHECK"; echo "$FROM/appcast.json.zip doesn't verify — not publishing" >&2; exit 1; }
 cmp -s "$CHECK/appcast.json" "$FROM/appcast.json" || { rm -rf "$CHECK"; echo "the signed appcast isn't $FROM/appcast.json — not publishing" >&2; exit 1; }
+# And its ML-DSA-65 signature (idea 1722), against the key the app carries:
+# a bad one would stop updates on macOS 26 and later; a missing one, once
+# the app has a key, is a release that forgot to sign.
+PUBLIC="$(sed -n 's/.*static let postQuantumKey = "\([A-Za-z0-9+/=]*\)".*/\1/p' Sources/Search/Updater.swift)"
+if [ -e "$CHECK/appcast.json.mldsa65" ] || [ -n "$PUBLIC" ]; then
+  [ -n "$PUBLIC" ] && [ -f "$CHECK/appcast.json.mldsa65" ] \
+    && swift scripts/mldsa.swift verify "$CHECK/appcast.json" "$CHECK/appcast.json.mldsa65" "$PUBLIC" \
+    || { rm -rf "$CHECK"; echo "$FROM/appcast.json.zip: ML-DSA signature missing, or not for Updater.postQuantumKey — not publishing" >&2; exit 1; }
+fi
 rm -rf "$CHECK"
 xcrun stapler validate -q "$FROM/Search.dmg" >/dev/null 2>&1 \
   || echo "note: $FROM/Search.dmg is not notarised — ./build.sh release ship does that" >&2
@@ -56,6 +65,33 @@ if [ -n "$ENGINEURL" ]; then
   mkdir -p "$FOLDER/ai"
   cp "$ENGINEFILE" "$FOLDER/ai/"
   echo "copied: $ENGINEFILE → $FOLDER/ai/"
+fi
+# The developer tools packages the feed names (build.sh, write_devtools),
+# into devtools/ beside the app, where their addresses point: each a ZIP of
+# this chip whose size and hash are the feed's, and whose package inside
+# is signed with the Developer ID for its own identifier. All checked
+# before any is copied.
+DEVTOOLS="$(python3 -c '
+import json, sys
+for e in json.load(open(sys.argv[1])).get("devtools", []):
+    print(e["url"].rsplit("/", 1)[1], e["sha256"], e["size"], e["id"])' "$FROM/appcast.json")"
+if [ -n "$DEVTOOLS" ]; then
+  while read -r NAME WANT SIZE ID; do
+    PACKAGE="$FROM/devtools/$NAME"
+    [ -f "$PACKAGE" ] && [ "$(shasum -a 256 "$PACKAGE" | cut -d' ' -f1)" = "$WANT" ] && [ "$(stat -f%z "$PACKAGE")" = "$SIZE" ] \
+      || { echo "the package the feed names isn't $PACKAGE with its hash and size — not publishing" >&2; exit 1; }
+    case "$NAME" in *-"$ARCH"-*.zip) ;; *) echo "$NAME isn't a $ARCH package — not publishing" >&2; exit 1 ;; esac
+    UNPACKED="$(mktemp -d)"
+    ditto -x -k "$PACKAGE" "$UNPACKED"
+    codesign --verify --strict -R="anchor apple generic and identifier \"com.officecommun.search.devtools.$ID\" and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13] and certificate leaf[subject.OU] = \"7BYKA895MC\"" "$UNPACKED"/*.bundle \
+      || { rm -rf "$UNPACKED"; echo "$PACKAGE isn't signed with the Developer ID as com.officecommun.search.devtools.$ID — not publishing" >&2; exit 1; }
+    rm -rf "$UNPACKED"
+  done <<< "$DEVTOOLS"
+  mkdir -p "$FOLDER/devtools"
+  while read -r NAME _; do
+    cp "$FROM/devtools/$NAME" "$FOLDER/devtools/"
+    echo "copied: $FROM/devtools/$NAME → $FOLDER/devtools/"
+  done <<< "$DEVTOOLS"
 fi
 for FILE in "${FILES[@]}"; do
   cp "$FROM/$FILE" "$FOLDER/$FILE"

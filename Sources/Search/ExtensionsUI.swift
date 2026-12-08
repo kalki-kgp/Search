@@ -32,7 +32,6 @@ struct ExtensionsPage: View {
                                 .foregroundStyle(Palette.ink)
                             Spacer(minLength: 8)
                             Pill("Open the Store") {
-                                browser.tuning = false
                                 browser.open(Browser.webStore, foreground: true)
                             }
                         }
@@ -51,7 +50,7 @@ struct ExtensionsPage: View {
                             .padding(.horizontal, 10)
                             .padding(.vertical, 7)
                             .background(Palette.wash, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                            if extensions.busy != nil {
+                            if !extensions.busy.isEmpty {
                                 Ring(size: 12)
                             } else {
                                 Pill("Add", filled: true, action: add)
@@ -69,19 +68,9 @@ struct ExtensionsPage: View {
                 Card {
                     Line("From another browser", "What Chrome, Arc, Brave and the others added from the Chrome Web Store — installed fresh from the store, you say yes to each one") {
                         Pill("Bring them over…") {
-                            browser.tuning = false
                             browser.bringingExtensions = true
-                            browser.bringingIn = ""
+                            browser.lead(to: InternalPage(.importing))
                         }
-                    }
-                }
-
-                Card {
-                    Line("Allow on private tabs", "Off by default - a private tab keeps nothing, extensions included") {
-                        Switch(on: Binding(
-                            get: { browser.prefs.extensionsInPrivate },
-                            set: { browser.prefs.extensionsInPrivate = $0 }
-                        ))
                     }
                 }
 
@@ -94,6 +83,10 @@ struct ExtensionsPage: View {
                             Row(item: item, extensions: extensions)
                         }
                     }
+                    Text("Each extension stays out of private tabs until you allow it in its … menu. One you allow can tell which tabs are private, but may still keep what you visit in them.")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Palette.muted)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
 
                 Recorders()
@@ -103,6 +96,8 @@ struct ExtensionsPage: View {
                         Pill("Choose…") { extensions.installFolder() }
                     }
                 }
+
+                FromSafariApps(extensions: extensions)
             }
         }
 
@@ -110,6 +105,58 @@ struct ExtensionsPage: View {
             guard Crx.id(in: link) != nil else { return }
             extensions.install(from: link)
             link = ""
+        }
+    }
+
+    /// Safari web extensions inside the apps on this Mac (SafariApps), off
+    /// unless you turn it on: only then are the Applications folders looked
+    /// through.
+    @available(macOS 15.4, *)
+    private struct FromSafariApps: View {
+        @ObservedObject var extensions: Extensions
+        @State private var on = SafariApps.on
+        @State private var found: [SafariApps.Found] = []
+
+        var body: some View {
+            Card {
+                VStack(spacing: 0) {
+                    Line("From Safari apps", "Safari extensions that came inside apps in Applications, added as unpacked extensions. Only their JavaScript runs: the app's own part doesn't, so anything that needs it (native messaging, content blockers) won't work.") {
+                        Switch(on: $on)
+                    }
+                    if on {
+                        if found.isEmpty {
+                            Rule()
+                            Nothing("No Safari extensions in your apps.")
+                        }
+                        ForEach(found, id: \.id) { item in
+                            Rule()
+                            Line(item.name, "In \(item.app)") {
+                                if extensions.installed.contains(where: { $0.id == item.id }) {
+                                    Text("Added").font(.system(size: 12)).foregroundStyle(Palette.muted)
+                                } else if let twin = SafariApps.twin(of: item.name, id: item.id, among: extensions.installed) {
+                                    // The same extension, added another way: adding it again ran it twice.
+                                    Text(twin.fromStore ? "Added from the Chrome Web Store" : "Added already")
+                                        .font(.system(size: 12)).foregroundStyle(Palette.muted)
+                                } else {
+                                    Pill("Add") { SafariApps.add(item, to: extensions) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .onAppear { if on { look() } }
+            .onChange(of: on) { _, now in
+                Store.settings.set(now, forKey: SafariApps.key)
+                if now { look() } else { found = [] }
+            }
+        }
+
+        private func look() {
+            Task.detached(priority: .userInitiated) {
+                let all = SafariApps.scan()
+                await MainActor.run { found = all }
+            }
         }
     }
 
@@ -143,42 +190,73 @@ struct ExtensionsPage: View {
 
         var body: some View {
             let context = extensions.contexts[item.id]
-            HStack(spacing: 12) {
-                Group {
-                    if let icon = context?.webExtension.icon(for: CGSize(width: 32, height: 32)) {
-                        Image(nsImage: icon).resizable().interpolation(.high)
-                    } else {
-                        Image(systemName: "puzzlepiece.extension").foregroundStyle(Palette.muted)
+            let sites = context.map(Extensions.asksForSites) == true
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 12) {
+                    Group {
+                        if let icon = context?.webExtension.icon(for: CGSize(width: 32, height: 32)) {
+                            Image(nsImage: icon).resizable().interpolation(.high)
+                        } else {
+                            Image(systemName: "puzzlepiece.extension").foregroundStyle(Palette.muted)
+                        }
                     }
+                    .frame(width: 22, height: 22)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item.name)
+                            .font(.system(size: 13))
+                            .foregroundStyle(Palette.ink)
+                            .lineLimit(1)
+                        Text(detail(context))
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Palette.muted)
+                            .lineLimit(1)
+                            .help(item.source ?? "")
+                        // Switched on and not running: said as such, with
+                        // WebKit's reason, not a row like any other (#1208).
+                        if item.enabled, context == nil, let reason = extensions.notStarted[item.id] {
+                            Text("Couldn’t start: \(reason)")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(Palette.unsafe)
+                                .lineLimit(3)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .textSelection(.enabled)
+                        }
+                        // Running, but without what it is for (#1208).
+                        if let limit = context.flatMap({ Extensions.cantDo($0.webExtension.manifest) }) {
+                            Text(limit)
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(Palette.unsafe)
+                                .lineLimit(3)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .textSelection(.enabled)
+                        }
+                    }
+                    Spacer(minLength: 8)
+                    if sites {
+                        RunsOn(item: item, extensions: extensions)
+                    }
+                    // Five pills don't fit beside the name in a settings page's
+                    // width, and wrapped a letter at a time when they tried. One
+                    // menu holds them all, there without hovering to find it.
+                    Menu { actions(context) } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(hovering ? Palette.ink : Palette.muted)
+                            .frame(width: 26, height: 26)
+                            .contentShape(Rectangle())
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .accessibilityLabel("More for \(item.name)")
+                    .help("More for \(item.name)")
+                    Switch(on: Binding(get: { item.enabled }, set: { extensions.setEnabled(item.id, $0) }))
                 }
-                .frame(width: 22, height: 22)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(item.name)
-                        .font(.system(size: 13))
-                        .foregroundStyle(Palette.ink)
-                        .lineLimit(1)
-                    Text(detail(context))
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(Palette.muted)
-                        .lineLimit(1)
-                        .help(item.source ?? "")
+                if sites, extensions.siteAccess(item.id).restricted {
+                    SiteList(item: item, extensions: extensions)
+                        .padding(.leading, 34)
+                        .padding(.top, 8)
                 }
-                Spacer(minLength: 8)
-                // Five pills don't fit beside the name in a settings page's
-                // width, and wrapped a letter at a time when they tried. One
-                // menu holds them all, there without hovering to find it.
-                Menu { actions(context) } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(hovering ? Palette.ink : Palette.muted)
-                        .frame(width: 26, height: 26)
-                        .contentShape(Rectangle())
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .help("More for \(item.name)")
-                Switch(on: Binding(get: { item.enabled }, set: { extensions.setEnabled(item.id, $0) }))
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
@@ -193,10 +271,9 @@ struct ExtensionsPage: View {
                 extensions.setPinned(item.id, !(item.pinned ?? false))
             }
             if context?.overrideNewTabPageURL != nil {
-                let on = Store.settings.object(forKey: "extensions.newtab.\(item.id)") as? Bool == true
+                let on = extensions.newTabPageID == item.id
                 Button(on ? "Stop Showing in New Tabs" : "Show in New Tabs") {
-                    Store.settings.set(!on, forKey: "extensions.newtab.\(item.id)")
-                    extensions.objectWillChange.send()
+                    extensions.setNewTabPage(on ? nil : item.id)
                 }
             }
             if context?.optionsPageURL != nil {
@@ -204,6 +281,22 @@ struct ExtensionsPage: View {
             }
             if item.source != nil || !item.fromStore {
                 Button("Reload") { extensions.reload(item.id) }
+            }
+            if item.fromStore, item.heldUpdate != nil {
+                Button("Review Update…") { extensions.reviewUpdate(item.id) }
+            }
+            if let context {
+                Divider()
+                if (context.webExtension.manifest["incognito"] as? String) == "not_allowed" {
+                    Text("Private Tabs Aren’t Supported")
+                } else {
+                    Toggle("Allow in Private Tabs", isOn: Binding(
+                        get: { context.hasAccessToPrivateData },
+                        set: { extensions.setPrivate(item.id, $0) }
+                    ))
+                    .accessibilityLabel("Allow \(item.name) in private tabs")
+                    .help("Private tabs opened before any extension was allowed need reopening. Turned off, a script already running in one stops only when the page reloads.")
+                }
             }
             Divider()
             Button("Remove", role: .destructive) { extensions.remove(item.id) }
@@ -217,13 +310,134 @@ struct ExtensionsPage: View {
 
         private func detail(_ context: WKWebExtensionContext?) -> String {
             var parts = ["Version \(item.version)", item.fromStore ? "Chrome Web Store" : folder]
-            if item.enabled, context == nil { parts.append("couldn't start") }
-            if context?.overrideNewTabPageURL != nil, Store.settings.object(forKey: "extensions.newtab.\(item.id)") as? Bool == true {
+            if let held = item.heldUpdate { parts.append("update \(held) waiting for your OK") }
+            if item.enabled, context == nil, extensions.notStarted[item.id] == nil { parts.append("couldn't start") }
+            if extensions.newTabPageID == item.id {
                 parts.append("shows in new tabs")
             }
-            if let errors = context?.errors, !errors.isEmpty { parts.append("\(errors.count) warning\(errors.count == 1 ? "" : "s")") }
+            if context?.hasAccessToPrivateData == true { parts.append("allowed in private tabs") }
+            if let errors = context.map(Extensions.errors(of:)), !errors.isEmpty { parts.append("\(errors.count) warning\(errors.count == 1 ? "" : "s")") }
             return parts.joined(separator: " · ")
         }
+    }
+}
+
+/// An extension's "Runs on": every site it asked for (the default), the
+/// ones you name, or only where you click its button.
+@available(macOS 15.4, *)
+private struct RunsOn: View {
+    let item: Installed
+    @ObservedObject var extensions: Extensions
+
+    var body: some View {
+        let access = extensions.siteAccess(item.id)
+        Menu {
+            Picker("Runs on", selection: Binding(
+                get: { access.mode },
+                set: { extensions.setSiteAccess(item.id, SiteAccess(mode: $0, hosts: access.hosts)) }
+            )) {
+                Text("All Sites It Asks For").tag(SiteAccess.Mode.all)
+                Text("Only Sites I Name").tag(SiteAccess.Mode.some)
+                Text("Only When I Click It").tag(SiteAccess.Mode.click)
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        } label: {
+            HStack(spacing: 3) {
+                Text(access.mode.title)
+                    .font(.system(size: 11.5))
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 8, weight: .semibold))
+            }
+            .foregroundStyle(access.restricted ? Palette.ink : Palette.muted)
+            .padding(.horizontal, 8)
+            .frame(height: 22)
+            .background(Palette.wash, in: Capsule())
+            .contentShape(Capsule())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .accessibilityLabel("\(item.name) runs on")
+        .accessibilityValue(access.mode.title)
+        .help("Where \(item.name) runs. Fewer sites, less memory on the rest")
+    }
+}
+
+/// Under an extension held to fewer sites: the sites you named, one to add,
+/// and a word on what that means.
+@available(macOS 15.4, *)
+private struct SiteList: View {
+    let item: Installed
+    @ObservedObject var extensions: Extensions
+    @State private var typed = ""
+
+    var body: some View {
+        let access = extensions.siteAccess(item.id)
+        VStack(alignment: .leading, spacing: 6) {
+            if access.mode == .some {
+                ForEach(access.hosts, id: \.self) { host in
+                    HStack(spacing: 6) {
+                        Text(host)
+                            .font(.system(size: 12))
+                            .foregroundStyle(Palette.ink)
+                            .lineLimit(1)
+                        Spacer(minLength: 6)
+                        Button {
+                            extensions.setSiteAccess(item.id, access.removing(host))
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(Palette.muted)
+                                .frame(width: 18, height: 18)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Remove \(host)")
+                        .help("Remove \(host)")
+                    }
+                }
+                HStack(spacing: 8) {
+                    ZStack(alignment: .leading) {
+                        if typed.isEmpty {
+                            Text("Add a site, like example.com")
+                                .foregroundStyle(Palette.muted.opacity(0.8))
+                        }
+                        TextField("", text: $typed)
+                            .textFieldStyle(.plain)
+                            .foregroundStyle(Palette.ink)
+                            .onSubmit(add)
+                            .accessibilityLabel("Add a site for \(item.name)")
+                    }
+                    .font(.system(size: 12))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(Palette.wash, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    Pill("Add", action: add)
+                        .disabled(SiteAccess.host(from: typed) == nil)
+                }
+            }
+            Text(note(access))
+                .font(.system(size: 11))
+                .foregroundStyle(Palette.muted)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func add() {
+        guard let host = SiteAccess.host(from: typed) else { return }
+        extensions.setSiteAccess(item.id, extensions.siteAccess(item.id).adding(host))
+        typed = ""
+    }
+
+    private func note(_ access: SiteAccess) -> String {
+        var out = access.mode == .some
+            ? "Subdomains included. Elsewhere it runs once you click its button, on that tab until it leaves the site."
+            : "It runs on a page once you click its button there, on that tab until it leaves the site."
+        if SiteAccess.needsEverySite(name: item.name, said: Extensions.settings(for: item.id)) {
+            out += " \(item.name) may need every site to fill in sign-ins."
+        }
+        return out
     }
 }
 
@@ -252,10 +466,10 @@ struct StoreOffer: View {
                     Image(systemName: "puzzlepiece.extension")
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(Palette.muted)
-                    Text(extensions.busy == id ? "Adding…" : "Add this extension to Search")
+                    Text(extensions.busy.contains(id) ? "Adding…" : "Add this extension to Search")
                         .font(.system(size: 12.5))
                         .foregroundStyle(Palette.ink)
-                    if extensions.busy == id {
+                    if extensions.busy.contains(id) {
                         Ring(size: 10)
                     } else {
                         Button("Add") { extensions.install(from: id) }
@@ -283,5 +497,53 @@ struct StoreOffer: View {
         let host = url.host()?.lowercased() ?? ""
         return host == "chromewebstore.google.com"
             || (host == "chrome.google.com" && url.path.hasPrefix("/webstore"))
+    }
+}
+
+/// Settings › Browsing › Searching › Home page: what a new tab opens to, while an
+/// extension offers a page for it. Search's own page with the address field
+/// ready, or the page of an extension that asked to take its place, and
+/// the way back from one that did. With nothing offered there is nothing to
+/// pick, so the line isn't there at all, and neither is its hairline.
+struct HomePageLine: View {
+    var body: some View {
+        if #available(macOS 15.4, *) {
+            Chooser(extensions: .shared)
+        }
+    }
+
+    @available(macOS 15.4, *)
+    private struct Chooser: View {
+        @ObservedObject var extensions: Extensions
+
+        var body: some View {
+            let askers = extensions.newTabAskers
+            let current = extensions.newTabPageID
+            if !askers.isEmpty {
+                Rule()
+                SettingRow(icon: "house", title: "Home page", detail: detail(askers, current)) {
+                    Picker("", selection: Binding(
+                        get: { current ?? "" },
+                        set: { extensions.setNewTabPage($0.isEmpty ? nil : $0) }
+                    )) {
+                        Text("Search's own").tag("")
+                        Divider()
+                        ForEach(askers) { Text($0.name).tag($0.id) }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .fixedSize()
+                }
+            }
+        }
+
+        private func detail(_ askers: [Installed], _ current: String?) -> String {
+            if let current, let name = askers.first(where: { $0.id == current })?.name {
+                return "New tabs show \(name)'s page, since you let it replace them"
+            }
+            return askers.count == 1
+                ? "New tabs open blank. \(askers[0].name) asked to show its page instead"
+                : "New tabs open blank. \(askers.count) extensions asked to show their page instead"
+        }
     }
 }

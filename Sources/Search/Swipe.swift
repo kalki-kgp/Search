@@ -36,30 +36,76 @@ enum Swipe {
     /// No rubber-banding. Pulling past the top of a page showed a band of
     /// blank ground above it, and nobody who came from Chrome read that as
     /// anything but a fault. WebKit lets a view turn off the bounce along
-    /// chosen edges natively through `_setRubberBandingEnabled:`. We keep
-    /// horizontal rubber-banding for two-finger swipe navigation gestures,
-    /// while turning off top and bottom bounce.
+    /// chosen edges natively through `_setRubberBandingEnabled:`. Top and
+    /// bottom never bounce. The sides bounce only on a page pinched in, where
+    /// panning on to its edge needs them; at its own size a swipe back is a
+    /// pull past the left edge, and the stretch it left behind kept the page
+    /// shifted 60 to 120 points to the side (#810, #815). Asked again as each
+    /// gesture starts, since a pinch changes the answer (PageView.scrollWheel).
     ///
     /// Turning this off via CSS `overscroll-behavior-y: none` on `html, body`
     /// broke mouse-wheel scrolling entirely on any page that had a non-passive
     /// wheel event listener (WebKit bug rdar://137757208). Native edge
     /// configuration avoids touching the page's styling and prevents the bug.
+    /// Top and bottom bounce after all, when asked for in Settings (Prefs.bounces).
+    static var bounces = false
+
     static func calm(_ web: WKWebView) {
+        let set = NSSelectorFromString("_setRubberBandingEnabled:")
+        guard web.responds(to: set) else { return }
+        typealias Setter = @convention(c) (AnyObject, Selector, UInt) -> Void
         // _WKRectEdge: one bit per CGRectEdge (_WKRectEdge.h) — the edges
-        // that keep their bounce. Left and right only.
+        // that keep their bounce. Left and right, and only pinched in.
         let left: UInt = 1 << 0, right: UInt = 1 << 2   // CGRectMinXEdge, CGRectMaxXEdge
-        Unlisted.set("_setRubberBandingEnabled:", on: web, to: left | right)
+        let top: UInt = 1 << 1, bottom: UInt = 1 << 3   // CGRectMinYEdge, CGRectMaxYEdge
+        let sides: UInt = web.magnification > 1 ? left | right : 0
+        unsafeBitCast(web.method(for: set), to: Setter.self)(web, set, sides | (bounces ? top | bottom : 0))
     }
 
     /// Whether a sideways swipe here would scroll something. Said once per
     /// change of mind, and at most ten times a second, so the page is never
     /// made to shout.
+    ///
+    /// A box at its edge is free only when it was resting there. WebKit
+    /// scrolls a sideways box before the page hears of the wheel event, so
+    /// a swipe that carried a box to its edge found it there already, and
+    /// went back (#1219): the box's own scroll events say it was moving.
     static let watch = """
     (function () {
       if (window.__officeSwipe) return;
       window.__officeSwipe = true;
 
       var was = null, said = 0;
+      // When each box, and the page itself, last moved sideways. Only
+      // sideways: a page scrolled down a moment ago can still be swiped,
+      // and so can one pinched in whose side bounces under the swipe
+      // without its place changing.
+      // Each box's sideways place as last read, unclamped: a scroll that
+      // left it where it was (every scroll down a page) is done with before
+      // the box's width is asked for, which lays the page out.
+      var moved = new WeakMap(), at = new WeakMap(), raw = new WeakMap();
+      function mark(el) {
+        var root = el === document.documentElement, vv = window.visualViewport;
+        var x = root ? (vv ? vv.pageLeft : window.scrollX) : el.scrollLeft;
+        if (raw.has(el) && raw.get(el) === x) return;
+        raw.set(el, x);
+        // A side bouncing past its edge is not moving along: held to it.
+        var max = root ? document.documentElement.scrollWidth - (vv ? vv.width : window.innerWidth) : el.scrollWidth - el.clientWidth;
+        x = Math.max(0, Math.min(Math.max(0, max), x));
+        if (at.has(el) && Math.abs(at.get(el) - x) < 1) return;
+        at.set(el, x);
+        moved.set(el, Date.now());
+      }
+      window.addEventListener('scroll', function (e) {
+        var t = e.target;
+        mark(t === document || t === document.body ? document.documentElement : t);
+      }, { passive: true, capture: true });
+      if (window.visualViewport) {
+        window.visualViewport.addEventListener('scroll', function () { mark(document.documentElement); }, { passive: true });
+      }
+      // The boxes under the pointer that scroll that way and are at their
+      // edge: free only if they were resting there.
+      var edges = [];
 
       function rootCanScroll() {
         var html = getComputedStyle(document.documentElement).overflowX;
@@ -74,7 +120,15 @@ enum Swipe {
         while (el) {
           var root = el === document.documentElement || el === document.body;
           var can, left, max;
-          if (root) {
+          var vv = window.visualViewport;
+          if (root && vv && vv.scale > 1.01) {
+            // Pinched in: what is on screen pans across the page even where
+            // the page itself can't scroll sideways (overflow-x: hidden), so
+            // that is taken until the edge, as in Safari.
+            can = true;
+            left = vv.pageLeft;
+            max = (rootCanScroll() ? document.documentElement.scrollWidth : document.documentElement.clientWidth) - vv.width;
+          } else if (root) {
             can = rootCanScroll();
             left = window.scrollX || 0;
             max = document.documentElement.scrollWidth - window.innerWidth;
@@ -86,10 +140,16 @@ enum Swipe {
           }
           if (can && max > 1) {
             if (e.deltaX > 0 ? left < max - 1 : left > 1) return true;
+            edges.push(root ? document.documentElement : el);
           }
           el = el.parentElement;
         }
         return false;
+      }
+
+      function resting(edges) {
+        var now = Date.now();
+        return edges.every(function (el) { return now - (moved.get(el) || 0) > 400; });
       }
 
       function say(t) {
@@ -99,32 +159,58 @@ enum Swipe {
         window.webkit.messageHandlers.officeScroll.postMessage({ side: t ? 'taken' : 'free' });
       }
 
-      // Listened for only while a sideways swipe is going on: armed by the
-      // app as a gesture turns out to be sideways (PageView.armSwipe), let
-      // go two seconds after the last. A wheel listener, even a passive
-      // one, has WebKit send every wheel event to the page's main thread,
-      // hit-test it and hand it out, on every scroll of every page (from
-      // upstream bda2edfa).
+      // A page that sets overscroll-behavior-x to none or contain on its
+      // root has said a sideways scroll past its edge goes nowhere, Back
+      // included, as Chrome reads it. Google Sheets does: its grid scrolls
+      // in its own frames and doesn't always take the wheel event, so a
+      // swipe at column A, or one its handler let through, went back (idea 990).
+      // Only sideways, though: the same word for both ways, as in
+      // `html, body { overscroll-behavior: none }`, is a page that doesn't
+      // want to bounce, and Safari still swipes there (idea 1249).
+      function rootHolds() {
+        var s = getComputedStyle(document.documentElement);
+        var held = function (b) { return b === 'none' || b === 'contain'; };
+        return held(s.overscrollBehaviorX) && !held(s.overscrollBehaviorY);
+      }
+
+      // Listened for only while a swipe may be going on: armed by the app
+      // as a gesture first leans sideways (PageView.armSwipe), and let go
+      // by itself `keep` ms after the last. A wheel
+      // listener, even a passive one, has WebKit send every wheel event to
+      // the page's main thread, hit-test it and hand it out, and keep the
+      // page's event regions up to date as it scrolls: two thirds of what a
+      // page in Search spent scrolling over the same page in a bare
+      // WKWebView.
       var armed = false, rest = 0;
-      window.__officeSwipeArm = function () {
-        if (!armed) { armed = true; window.addEventListener('wheel', onWheel, { passive: true, capture: true }); }
+      function disarm() {
+        armed = false;
+        window.removeEventListener('wheel', onWheel, { passive: true, capture: true });
+      }
+      window.__officeSwipeArm = function (keep) {
         clearTimeout(rest);
-        rest = setTimeout(function () {
-          armed = false;
-          window.removeEventListener('wheel', onWheel, { passive: true, capture: true });
-        }, 2000);
+        if (!keep) { if (armed) disarm(); return; }
+        if (!armed) { armed = true; window.addEventListener('wheel', onWheel, { passive: true, capture: true }); }
+        rest = setTimeout(disarm, keep);
       };
       function onWheel(e) {
         if (Math.abs(e.deltaX) <= Math.abs(e.deltaY)) return;
+        edges = [];
+        if (rootHolds()) return say(true);
         if (taken(e)) return say(true);
+        var those = edges;
         // A whiteboard or a map pans with its own wheel handler and nothing
         // under it has overflow to scroll. Its preventDefault is its claim,
         // as Safari and Chrome read it; it can only be seen once every
-        // handler has run, and this one runs first.
-        setTimeout(function () { say(e.defaultPrevented); }, 0);
+        // handler has run, and this one runs first. A box's scroll event
+        // comes with the next frame, so that is waited for too.
+        setTimeout(function () { say(e.defaultPrevented || !resting(those)); }, 50);
       }
     })();
     """
+
+    /// Asked as the fingers lift (PageView.heard): settled once every wheel
+    /// event before it has been answered, which the 50 ms above allows for.
+    static let heard = "await new Promise(function (done) { setTimeout(done, 80); }); return true;"
 }
 
 /// Where a sideways swipe has got to, for the disc that shows it.
@@ -141,6 +227,12 @@ struct Pull: Equatable {
     /// disc, and the one letting go would open (see PageView.openList).
     var stops: [Stop]? = nil
     var picked = 0
+    /// Going back from the first page, where back means leaving: the small
+    /// window closes rather than the page changing (see PageView.leave).
+    var leaves = false
+    /// ⌘ held during the swipe: releasing opens the destination page in a new
+    /// tab instead of replacing this one (#1924).
+    var newTab = false
 }
 
 /// A page in the list a held swipe shows.

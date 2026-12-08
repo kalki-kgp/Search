@@ -17,6 +17,7 @@ final class FindState: ObservableObject {
 struct FindBar: View {
     @ObservedObject var browser: Browser
     var availableWidth: CGFloat? = nil
+    var onPillFrame: ((CGRect) -> Void)? = nil
     /// The words and the page's answer, which `browser` doesn't announce.
     @ObservedObject private var seeking: FindState
 
@@ -46,7 +47,7 @@ struct FindBar: View {
                     .accessibilityLabel("Find on page")
                     .accessibilityHint("Type text to search this page. Press Return to find the next match.")
                     .focused($focused)
-                    .onSubmit { browser.look(forward: true) }
+                    .onSubmit { browser.look(forward: FindBar.forward(NSApp.currentEvent)) }
             }
             .font(.system(size: 12.5))
             .frame(width: fieldWidth)
@@ -65,10 +66,10 @@ struct FindBar: View {
 
             // A pane too narrow for them keeps Return and ⇧Return instead.
             if !narrow {
-                step("chevron.up", label: "Previous match", help: "Find the previous match.") {
+                step("chevron.up", label: "Previous match", help: "Previous Match", shortcut: "edit.findPrevious") {
                     browser.look(forward: false)
                 }
-                step("chevron.down", label: "Next match", help: "Find the next match.") {
+                step("chevron.down", label: "Next match", help: "Next Match", shortcut: "edit.findNext") {
                     browser.look(forward: true)
                 }
             }
@@ -107,14 +108,25 @@ struct FindBar: View {
                 lineWidth: 1
             )
         )
+        .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named("find")) }) {
+            onPillFrame?($0)
+        }
         .shadow(color: .black.opacity(0.10), radius: 18, y: 5)
         .padding(.top, 12)
         .padding(.trailing, 14)
         .frame(maxWidth: availableWidth == nil ? nil : .infinity,
                maxHeight: availableWidth == nil ? nil : .infinity, alignment: .topTrailing)
+        .coordinateSpace(name: "find")
         .animation(Motion.quick, value: browser.missed)
         .onAppear(perform: focus)
         .onChange(of: browser.findFocus) { _, _ in focus() }
+    }
+
+    /// Return goes to the next match and ⇧Return to the one before, as in
+    /// Safari (#1873): the field's submit doesn't say which, the key that
+    /// sent it does.
+    static func forward(_ event: NSEvent?) -> Bool {
+        !(event?.modifierFlags.contains(.shift) ?? false)
     }
 
     /// Into the field, and once more a moment later if it didn't take: as
@@ -132,6 +144,7 @@ struct FindBar: View {
         _ icon: String,
         label: String,
         help: String,
+        shortcut: String? = nil,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
@@ -144,6 +157,6 @@ struct FindBar: View {
         .buttonStyle(.plain)
         .accessibilityLabel(label)
         .accessibilityHint(help)
-        .help(help)
+        .shortcutHelp(help, shortcut)
     }
 }

@@ -38,6 +38,9 @@ enum Chromium {
 
         var root: URL {
             if let rootOverride { return rootOverride }
+            if !Store.testing, let selected = Chromium.chosenRoot(for: name) {
+                return selected
+            }
             return Chromium.base.appendingPathComponent(folder, isDirectory: true)
         }
 
@@ -46,13 +49,53 @@ enum Chromium {
         /// to bring over.
         /// Most browsers keep one folder per profile ("Default", "Profile 1");
         /// Opera keeps its only profile in the browser's folder itself.
-        var profiles: [URL] {
-            let inside = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)) ?? []
-            return ([root] + inside).filter { folder in
-                ["Login Data", "Bookmarks", "History", "Extensions"].contains {
-                    FileManager.default.fileExists(atPath: folder.appendingPathComponent($0).path)
+        var profiles: [URL] { discovery.profiles }
+
+        /// Keep directory errors separate from an empty, readable folder.
+        var discovery: (profiles: [URL], error: Error?) {
+            let root = root.resolvingSymlinksInPath()
+            var inside: [URL] = []
+            var error: Error?
+            do {
+                inside = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)
+            } catch let failure {
+                error = failure
+            }
+            let found = ([root] + inside).filter { folder in
+                guard contains(folder, in: root) else { return false }
+                if folder != root {
+                    guard (try? folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { return false }
+                    do {
+                        _ = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+                    } catch let failure {
+                        if error == nil { error = failure }
+                    }
+                }
+                return ["Login Data", "Bookmarks", "History", "Extensions"].contains {
+                    file($0, in: folder).map { FileManager.default.fileExists(atPath: $0.path) } ?? false
                 }
             }
+            return (found, error)
+        }
+
+        /// Resolve before reading: a profile or file link cannot leave the
+        /// browser root, whether it was picked or found in the normal place.
+        func file(_ name: String, in folder: URL? = nil) -> URL? {
+            let root = root.resolvingSymlinksInPath()
+            let url = (folder ?? root).appendingPathComponent(name)
+            return contains(url, in: root) ? url.resolvingSymlinksInPath() : nil
+        }
+
+        /// Check the opened file, then read at most 64 MB of JSON from it.
+        func data(_ name: String, in folder: URL? = nil) throws -> Data {
+            guard let url = file(name, in: folder) else { throw Trouble.unreadable }
+            return try ImportRead.data(url, inside: root.resolvingSymlinksInPath())
+        }
+
+        private func contains(_ url: URL, in root: URL) -> Bool {
+            let path = url.resolvingSymlinksInPath().standardizedFileURL.path
+            let base = root.standardizedFileURL.path
+            return path == base || path.hasPrefix(base + "/")
         }
 
         /// The profiles to read: the one whose folder is named, or every
@@ -62,10 +105,15 @@ enum Chromium {
             return profiles.filter { $0.lastPathComponent == only }
         }
 
-        /// Every profile's passwords file, or the one profile's.
+        /// Every profile's passwords files, or the one profile's. Chrome
+        /// signed in to a Google account without sync keeps the passwords
+        /// it saves for that account in a second file beside the first,
+        /// same shape and same key; read alone, the first can be nearly empty.
         func files(only: String? = nil) -> [URL] {
-            (importsPasswords ? profiles(only: only) : []).map { $0.appendingPathComponent("Login Data") }
-                .filter { FileManager.default.fileExists(atPath: $0.path) }
+            (importsPasswords ? profiles(only: only) : []).flatMap { profile in
+                ["Login Data", "Login Data For Account"].compactMap { file($0, in: profile) }
+            }
+            .filter { FileManager.default.fileExists(atPath: $0.path) }
         }
 
         /// What the browser says of its profiles in "Local State", beside
@@ -73,8 +121,7 @@ enum Chromium {
         /// folder used last — "last_used", or failing that the first of
         /// "last_active_profiles".
         var localState: (names: [String: String], last: [String]) {
-            let file = root.appendingPathComponent("Local State")
-            guard let data = try? Data(contentsOf: file),
+            guard let data = try? data("Local State"),
                   let top = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let profile = top["profile"] as? [String: Any]
             else { return ([:], []) }
@@ -113,6 +160,22 @@ enum Chromium {
         Source(name: "Opera GX", folder: "com.operasoftware.OperaGX", service: "Opera Safe Storage", account: "Opera", app: "Opera GX.app"),
         Source(name: "Helium", folder: "net.imput.helium", service: "Helium Storage Key", account: "Helium", app: "Helium.app"),
         Source(name: "Comet", folder: "Comet", service: "Comet Safe Storage", account: "Comet", app: "Comet.app"),
+        Source(name: "Thorium", folder: "Thorium", service: "Thorium Safe Storage", account: "Thorium", app: "Thorium.app"),
+        Source(name: "Naver Whale", folder: "Naver/Whale", service: "Whale Safe Storage", account: "Whale", app: "Whale.app"),
+        Source(name: "Island", folder: "Island", service: "Island Safe Storage", account: "Island", app: "Island.app"),
+        Source(name: "Sidekick", folder: "Sidekick", service: "Sidekick Safe Storage", account: "Sidekick", app: "Sidekick.app"),
+        // Yandex keeps its passwords in a store of its own ("Ya Passman
+        // Data", behind a second key), and ChatGPT Atlas keeps its key where
+        // only OpenAI's apps may read it: their bookmarks, history and open
+        // tabs still come. Atlas's profiles are "user-…" folders.
+        Source(name: "Yandex", folder: "Yandex/YandexBrowser", service: "", account: "", app: "Yandex.app", importsPasswords: false),
+        Source(name: "ChatGPT Atlas", folder: "com.openai.atlas/browser-data/host", service: "", account: "", app: "ChatGPT Atlas.app",
+               importsPasswords: false),
+        // Arc-like browsers on Chromium, each with its spaces in files of
+        // its own beside its Chromium folder (ImportSidebars.swift). Yab
+        // keeps its passwords in keychain items of its own, not Chromium's.
+        Source(name: "Ardia", folder: "com.ardia.browser/Chromium", service: "Ardia Safe Storage", account: "Ardia", app: "Ardia.app"),
+        Source(name: "Yab", folder: "Yab/Chromium", service: "", account: "", app: "Yab.app", importsPasswords: false),
     ]
 
     /// Where browsers keep their data: ~/Library/Application Support. A test
@@ -128,13 +191,67 @@ enum Chromium {
         known.filter { !$0.profiles.isEmpty }
     }
 
-    /// Browsers that are on this Mac with nothing found where their data
-    /// should be — said by name, with where Search looked, rather than
-    /// "no other browser found".
-    static func unreadable() -> [(source: Source, looked: String)] {
+    /// A picked folder is trusted only while this process is running. A saved
+    /// path could be changed by another process and silently redirect imports.
+    private static let selectionLock = NSLock()
+    private static var selectedRoots: [String: URL] = [:]
+
+    static func chosenRoot(for name: String) -> URL? {
+        selectionLock.lock()
+        defer { selectionLock.unlock() }
+        return selectedRoots[name]
+    }
+
+    static func useForSession(_ folder: URL, for source: Source) {
+        guard !Store.testing else { return }
+        selectionLock.lock()
+        defer { selectionLock.unlock() }
+        selectedRoots[source.name] = folder.resolvingSymlinksInPath()
+    }
+
+    struct Unavailable {
+        let source: Source
+        let error: Error?
+        var partial = false
+
+        var message: String {
+            let looked = source.root.path.replacingOccurrences(of: NSHomeDirectory(), with: "~")
+            guard let error else {
+                return "\(source.name) is on this Mac, but no browser profile was found in \(looked)."
+            }
+            let failure = error as NSError
+            if failure.domain == NSCocoaErrorDomain && failure.code == NSFileReadNoSuchFileError {
+                return "\(source.name) is on this Mac, but its data folder was not found at \(looked)."
+            }
+            if partial {
+                let reason = Self.permissionDenied(failure)
+                    ? "macOS hasn't allowed Search to read all of them."
+                    : failure.localizedDescription
+                return "Some of \(source.name)'s profiles in \(looked) couldn't be read: \(reason) Choose its data folder in Settings › Bring Things Over to allow access for this session."
+            }
+            if Self.permissionDenied(failure) {
+                return "macOS hasn't allowed Search to read \(source.name)'s data in \(looked). Choose its data folder in Settings › Bring Things Over to allow access for this session."
+            }
+            return "Search couldn't read \(source.name)'s data in \(looked): \(failure.localizedDescription)"
+        }
+
+        private static func permissionDenied(_ error: NSError) -> Bool {
+            if error.domain == NSCocoaErrorDomain && error.code == NSFileReadNoPermissionError { return true }
+            if error.domain == NSPOSIXErrorDomain && [Int(EACCES), Int(EPERM)].contains(error.code) { return true }
+            if let underlying = error.userInfo[NSUnderlyingErrorKey] as? NSError {
+                return permissionDenied(underlying)
+            }
+            return false
+        }
+    }
+
+    /// Keep read failures visible even when another profile can be imported.
+    static func unreadable() -> [Unavailable] {
         guard !Store.testing else { return [] }
-        return known.filter { $0.appInstalled && $0.profiles.isEmpty }.map {
-            ($0, $0.root.path.replacingOccurrences(of: NSHomeDirectory(), with: "~"))
+        return known.filter(\.appInstalled).compactMap { source in
+            let discovery = source.discovery
+            guard discovery.profiles.isEmpty || discovery.error != nil else { return nil }
+            return Unavailable(source: source, error: discovery.error, partial: !discovery.profiles.isEmpty)
         }
     }
 
@@ -149,18 +266,22 @@ enum Chromium {
         var never: [String]
         /// Passwords left behind for having no site to go with.
         var skipped = 0
+        /// Passwords that were there but didn't decrypt with the key the
+        /// keychain handed over: said, not passed over in silence, so an
+        /// import that brought nothing says why.
+        var undecrypted = 0
     }
 
     /// The passwords of one profile, or of all of them when `profile` is
     /// nil. The key is asked for once, here, whichever it is.
     static func read(_ source: Source, profile: String? = nil) throws -> Found {
         guard source.importsPasswords else { throw Trouble.unreadable }
-        guard let passphrase = safeStorage(source) else { throw Trouble.noPassphrase }
-        let key = stretch(passphrase)
+        guard let key = storageKey(source) else { throw Trouble.noPassphrase }
 
         var logins: [Login] = []
         var never: [String] = []
         var skipped = 0
+        var undecrypted = 0
         var seen = Set<String>()
         var readAny = false
 
@@ -177,7 +298,11 @@ enum Chromium {
                     never.append(host)
                     continue
                 }
-                guard let password = unwrap(row.blob, key: key), !password.isEmpty else { continue }
+                guard let password = unwrap(row.blob, key: key) else {
+                    if !row.blob.isEmpty { undecrypted += 1 }
+                    continue
+                }
+                guard !password.isEmpty else { continue }
                 let clear = row.origin.lowercased().hasPrefix("http://")
                 let login = Login(host: host, user: row.user, password: password, used: row.used, clear: clear)
                 guard seen.insert(login.id).inserted else { continue }
@@ -185,7 +310,7 @@ enum Chromium {
             }
         }
         guard readAny else { throw Trouble.unreadable }
-        return Found(logins: logins, never: never, skipped: skipped)
+        return Found(logins: logins, never: never, skipped: skipped, undecrypted: undecrypted)
     }
 
     // MARK: - what they kept
@@ -206,9 +331,9 @@ enum Chromium {
         let profiles = source.profiles(only: profile)
         var complete = !profiles.isEmpty
         for profile in profiles {
-            let marks = profile.appendingPathComponent("Bookmarks")
+            guard let marks = source.file("Bookmarks", in: profile) else { complete = false; continue }
             guard FileManager.default.fileExists(atPath: marks.path) else { continue }
-            guard let data = try? Data(contentsOf: marks),
+            guard let data = try? source.data("Bookmarks", in: profile),
                   let top = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let roots = top["roots"] as? [String: Any]
             else {
@@ -260,21 +385,24 @@ enum Chromium {
         guard !wanted.isEmpty else { return out }
 
         for profile in source.profiles(only: profile) {
-            let icons = profile.appendingPathComponent("Favicons")
-            guard FileManager.default.fileExists(atPath: icons.path),
+            guard let icons = source.file("Favicons", in: profile), FileManager.default.fileExists(atPath: icons.path),
                   let copy = try? Snapshot(of: icons)
             else { continue }
+            let temp = copy.file
+            defer { withExtendedLifetime(copy) {} }
 
+            var db: OpaquePointer?
+            guard sqlite3_open_v2(temp.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else { continue }
+            defer { sqlite3_close(db) }
             let sql = """
             SELECT b.image_data FROM icon_mapping m
             JOIN favicon_bitmaps b ON b.icon_id = m.icon_id
             WHERE m.page_url = ? AND b.width BETWEEN 16 AND 256
             ORDER BY b.width DESC LIMIT 1
             """
-            guard let query = Query(copy, sql) else { continue }
-            // Kept to the end: the copy, the database and the statement go with it.
-            defer { withExtendedLifetime(query) {} }
-            let statement = query.statement
+            var statement: OpaquePointer?
+            guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else { continue }
+            defer { sqlite3_finalize(statement) }
 
             for (host, url) in wanted where out[host] == nil {
                 var doors = [url.absoluteString]
@@ -309,8 +437,7 @@ enum Chromium {
     static func places(in source: Source, profile: String? = nil, limit: Int = 3000) -> [Place] {
         var out: [Place] = []
         for profile in source.profiles(only: profile) {
-            let history = profile.appendingPathComponent("History")
-            guard FileManager.default.fileExists(atPath: history.path) else { continue }
+            guard let history = source.file("History", in: profile), FileManager.default.fileExists(atPath: history.path) else { continue }
             out += (try? placeRows(in: history, limit: limit)) ?? []
         }
         return Array(out.sorted { $0.last > $1.last }.prefix(limit))
@@ -318,16 +445,26 @@ enum Chromium {
 
     private static func placeRows(in file: URL, limit: Int) throws -> [Place] {
         let copy = try Snapshot(of: file)
+        let temp = copy.file
+        // Kept to the end: the copy goes with it, and SQLite is reading it.
+        defer { withExtendedLifetime(copy) {} }
+
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(temp.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else {
+            throw Trouble.unreadable
+        }
+        defer { sqlite3_close(db) }
 
         let sql = """
         SELECT url, title, visit_count, last_visit_time FROM urls
         WHERE hidden = 0 AND visit_count > 0
         ORDER BY last_visit_time DESC LIMIT \(limit)
         """
-        guard let query = Query(copy, sql) else { throw Trouble.unreadable }
-        // Kept to the end: the copy, the database and the statement go with it.
-        defer { withExtendedLifetime(query) {} }
-        let statement = query.statement
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else {
+            throw Trouble.unreadable
+        }
+        defer { sqlite3_finalize(statement) }
 
         var out: [Place] = []
         while sqlite3_step(statement) == SQLITE_ROW {
@@ -353,10 +490,11 @@ enum Chromium {
     static func preview(of source: Source, profile: String?, limit: Int = 3000) -> ImportSource.Preview {
         let files = source.profiles(only: profile)
         let places = files.reduce(0) { sum, folder in
-            sum + count("""
+            guard let history = source.file("History", in: folder) else { return sum }
+            return sum + count("""
             SELECT COUNT(*) FROM urls WHERE hidden = 0 AND visit_count > 0
             AND (url LIKE 'http:%' OR url LIKE 'https:%')
-            """, in: folder.appendingPathComponent("History"))
+            """, in: history)
         }
         let passwords = source.files(only: profile).reduce(0) { sum, file in
             sum + count("SELECT COUNT(*) FROM logins WHERE blacklisted_by_user = 0 AND length(password_value) > 0", in: file)
@@ -365,7 +503,8 @@ enum Chromium {
             bookmarks: Bookmarks.count(bookmarks(in: source, profile: profile)),
             places: min(limit, places),
             passwords: passwords,
-            extensions: extensions(in: source, profile: profile)
+            extensions: extensions(in: source, profile: profile),
+            session: sessions(in: source, profile: profile)
         )
     }
 
@@ -373,10 +512,13 @@ enum Chromium {
     /// isn't there or won't answer.
     static func count(_ sql: String, in file: URL) -> Int {
         guard FileManager.default.fileExists(atPath: file.path), let copy = try? Snapshot(of: file) else { return 0 }
-        guard let query = Query(copy, sql) else { return 0 }
-        // Kept to the end: the copy, the database and the statement go with it.
-        defer { withExtendedLifetime(query) {} }
-        let statement = query.statement
+        defer { withExtendedLifetime(copy) {} }
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(copy.file.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else { return 0 }
+        defer { sqlite3_close(db) }
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else { return 0 }
+        defer { sqlite3_finalize(statement) }
         return sqlite3_step(statement) == SQLITE_ROW ? Int(sqlite3_column_int64(statement, 0)) : 0
     }
 
@@ -392,7 +534,7 @@ enum Chromium {
         for folder in source.profiles(only: profile) {
             var settings: [String: [String: Any]] = [:]
             for name in ["Preferences", "Secure Preferences"] {
-                guard let data = try? Data(contentsOf: folder.appendingPathComponent(name)),
+                guard let data = try? source.data(name, in: folder),
                       let top = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                       let all = (top["extensions"] as? [String: Any])?["settings"] as? [String: Any]
                 else { continue }
@@ -403,7 +545,8 @@ enum Chromium {
             }
             var ids: [String]
             if settings.isEmpty {
-                ids = (try? FileManager.default.contentsOfDirectory(atPath: folder.appendingPathComponent("Extensions").path)) ?? []
+                guard let extensions = source.file("Extensions", in: folder) else { continue }
+                ids = (try? FileManager.default.contentsOfDirectory(atPath: extensions.path)) ?? []
             } else {
                 ids = settings.compactMap { id, entry in
                     // Location 1 is Chromium's "internal": added by the person.
@@ -458,6 +601,11 @@ enum Chromium {
         else { return nil }
         return text
     }
+
+    /// The same, for reading what else a browser keeps behind its key
+    /// (Dia's sidebar, ImportSidebars.swift).
+    static func safeStoragePassphrase(_ source: Source) -> String? { safeStorage(source) }
+    static func stretchedKey(_ passphrase: String) -> [UInt8] { stretch(passphrase) }
 
     /// Chromium's own recipe, unchanged for a decade: PBKDF2 over SHA-1, the
     /// salt "saltysalt", 1003 rounds, sixteen bytes out.
@@ -520,15 +668,25 @@ enum Chromium {
     private static func rows(in file: URL) throws -> [Row] {
         // A copy, next to nothing the other browser is watching.
         let copy = try Snapshot(of: file)
+        let temp = copy.file
+        // Kept to the end: the copy goes with it, and SQLite is reading it.
+        defer { withExtendedLifetime(copy) {} }
+
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(temp.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else {
+            throw Trouble.unreadable
+        }
+        defer { sqlite3_close(db) }
 
         let sql = """
         SELECT origin_url, username_value, password_value, blacklisted_by_user, date_last_used
         FROM logins
         """
-        guard let query = Query(copy, sql) else { throw Trouble.unreadable }
-        // Kept to the end: the copy, the database and the statement go with it.
-        defer { withExtendedLifetime(query) {} }
-        let statement = query.statement
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else {
+            throw Trouble.unreadable
+        }
+        defer { sqlite3_finalize(statement) }
 
         var out: [Row] = []
         while sqlite3_step(statement) == SQLITE_ROW {
@@ -567,6 +725,10 @@ enum Mozilla {
 
         var id: String { name }
 
+        /// Zen keeps spaces, pins and Essentials of its own (see
+        /// ImportZen.swift); its open tabs then leave its pins behind.
+        var keepsSpaces: Bool { name == "Zen" }
+
         /// Every profile's places.sqlite found on this Mac, newest first, so
         /// the profile in use leads. A folder may point straight at a profile
         /// or at a directory of them.
@@ -582,8 +744,14 @@ enum Mozilla {
                     if FileManager.default.fileExists(atPath: places.path) { out.append(places) }
                 }
             }
+            // One file once, however its folder was spelled: "zen" and "Zen"
+            // are the same folder on a Mac's usual disk.
             var seen = Set<String>()
-            return out.filter { seen.insert($0.path).inserted }.sorted { a, b in
+            return out.filter { file in
+                var info = stat()
+                let key = stat(file.path, &info) == 0 ? "\(info.st_dev):\(info.st_ino)" : file.path
+                return seen.insert(key).inserted
+            }.sorted { a, b in
                 let da = (try? a.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
                 let db = (try? b.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
                 return da > db
@@ -640,6 +808,10 @@ enum Mozilla {
     static let known: [Source] = [
         Source(name: "Firefox", folders: ["Firefox/Profiles", "Firefox"]),
         Source(name: "Zen", folders: ["zen/Profiles", "Zen/Profiles", "zen", "Zen"]),
+        Source(name: "Floorp", folders: ["Floorp/Profiles", "Floorp"]),
+        Source(name: "LibreWolf", folders: ["librewolf/Profiles", "LibreWolf/Profiles", "librewolf", "LibreWolf"]),
+        Source(name: "Waterfox", folders: ["Waterfox/Profiles", "Waterfox"]),
+        Source(name: "Mullvad Browser", folders: ["MullvadBrowser/Profiles", "MullvadBrowser"]),
     ]
 
     /// Only the Mozilla browsers with a profile to read.
@@ -690,6 +862,14 @@ enum Mozilla {
     /// Other and Mobile as folders — the same order Chromium's come in.
     private static func bookmarkNodes(in file: URL) throws -> [Bookmark] {
         let copy = try Snapshot(of: file)
+        let temp = copy.file
+        defer { withExtendedLifetime(copy) {} }
+
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(temp.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else {
+            throw Trouble.unreadable
+        }
+        defer { sqlite3_close(db) }
 
         let sql = """
         SELECT b.id, b.type, b.parent, b.title, p.url, b.guid
@@ -698,10 +878,11 @@ enum Mozilla {
         WHERE b.type IN (1, 2)
         ORDER BY b.position ASC
         """
-        guard let query = Query(copy, sql) else { throw Trouble.unreadable }
-        // Kept to the end: the copy, the database and the statement go with it.
-        defer { withExtendedLifetime(query) {} }
-        let statement = query.statement
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else {
+            throw Trouble.unreadable
+        }
+        defer { sqlite3_finalize(statement) }
 
         var items: [Raw] = []
         while sqlite3_step(statement) == SQLITE_ROW {
@@ -773,7 +954,12 @@ enum Mozilla {
             guard FileManager.default.fileExists(atPath: favicons.path),
                   let copy = try? Snapshot(of: favicons)
             else { continue }
+            let temp = copy.file
+            defer { withExtendedLifetime(copy) {} }
 
+            var db: OpaquePointer?
+            guard sqlite3_open_v2(temp.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else { continue }
+            defer { sqlite3_close(db) }
             let sql = """
             SELECT i.data FROM moz_pages_w_icons p
             JOIN moz_icons_to_pages m ON m.page_id = p.id
@@ -781,10 +967,9 @@ enum Mozilla {
             WHERE p.page_url = ? AND i.data IS NOT NULL
             ORDER BY i.width DESC LIMIT 1
             """
-            guard let query = Query(copy, sql) else { continue }
-            // Kept to the end: the copy, the database and the statement go with it.
-            defer { withExtendedLifetime(query) {} }
-            let statement = query.statement
+            var statement: OpaquePointer?
+            guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else { continue }
+            defer { sqlite3_finalize(statement) }
 
             for (host, url) in wanted where out[host] == nil {
                 var doors = [url.absoluteString]
@@ -819,16 +1004,25 @@ enum Mozilla {
 
     private static func placeRows(in file: URL, limit: Int) throws -> [Chromium.Place] {
         let copy = try Snapshot(of: file)
+        let temp = copy.file
+        defer { withExtendedLifetime(copy) {} }
+
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(temp.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else {
+            throw Trouble.unreadable
+        }
+        defer { sqlite3_close(db) }
 
         let sql = """
         SELECT url, title, visit_count, last_visit_date FROM moz_places
         WHERE hidden = 0 AND visit_count > 0 AND last_visit_date IS NOT NULL
         ORDER BY last_visit_date DESC LIMIT \(limit)
         """
-        guard let query = Query(copy, sql) else { throw Trouble.unreadable }
-        // Kept to the end: the copy, the database and the statement go with it.
-        defer { withExtendedLifetime(query) {} }
-        let statement = query.statement
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else {
+            throw Trouble.unreadable
+        }
+        defer { sqlite3_finalize(statement) }
 
         var out: [Chromium.Place] = []
         while sqlite3_step(statement) == SQLITE_ROW {
@@ -866,6 +1060,7 @@ enum Mozilla {
         var seen = Set<String>()
         var readAny = false
         var locked = false
+        var undecrypted = 0
 
         for file in source.files(only: profile) {
             let profile = file.deletingLastPathComponent()
@@ -894,10 +1089,15 @@ enum Mozilla {
                     continue
                 }
                 guard let userB64 = entry["encryptedUsername"] as? String,
-                      let passB64 = entry["encryptedPassword"] as? String,
-                      let user = decryptLogin(userB64, master: key),
-                      let password = decryptLogin(passB64, master: key), !password.isEmpty
+                      let passB64 = entry["encryptedPassword"] as? String
                 else { continue }
+                guard let user = decryptLogin(userB64, master: key),
+                      let password = decryptLogin(passB64, master: key)
+                else {
+                    undecrypted += 1
+                    continue
+                }
+                guard !password.isEmpty else { continue }
                 let clear = origin.lowercased().hasPrefix("http://")
                 let login = Login(host: host, user: user, password: password, used: nil, clear: clear)
                 guard seen.insert(login.id).inserted else { continue }
@@ -908,7 +1108,7 @@ enum Mozilla {
         // nothing else to bring: a second, open profile still gives its own.
         if !readAny && locked { throw Trouble.primaryPassword }
         guard readAny else { throw Trouble.unreadable }
-        return Chromium.Found(logins: logins, never: never, skipped: skipped)
+        return Chromium.Found(logins: logins, never: never, skipped: skipped, undecrypted: undecrypted)
     }
 
     /// How much there is to bring, from the files alone, as Chromium's
@@ -934,7 +1134,8 @@ enum Mozilla {
         return ImportSource.Preview(
             bookmarks: Bookmarks.count(bookmarks(in: source, profile: profile)),
             places: min(limit, places),
-            passwords: passwords
+            passwords: passwords,
+            session: sessions(in: source, profile: profile)
         )
     }
 
@@ -1171,11 +1372,14 @@ enum Mozilla {
 enum ImportSource: Identifiable, Hashable {
     case chromium(Chromium.Source)
     case mozilla(Mozilla.Source)
+    /// Orion and Safari: bookmarks and history (see ImportWebKit.swift).
+    case webkit(WebKitBrowser.Source)
 
     var id: String {
         switch self {
         case .chromium(let s): return "chromium-\(s.id)"
         case .mozilla(let s): return "mozilla-\(s.id)"
+        case .webkit(let s): return "webkit-\(s.id)"
         }
     }
 
@@ -1183,6 +1387,7 @@ enum ImportSource: Identifiable, Hashable {
         switch self {
         case .chromium(let s): return s.name
         case .mozilla(let s): return s.name
+        case .webkit(let s): return s.name
         }
     }
 
@@ -1195,6 +1400,7 @@ enum ImportSource: Identifiable, Hashable {
         switch self {
         case .chromium(let s): return Chromium.bookmarkRead(in: s, profile: profile)
         case .mozilla(let s): return Mozilla.bookmarkRead(in: s, profile: profile)
+        case .webkit(let s): return WebKitBrowser.bookmarkRead(in: s, profile: profile)
         }
     }
 
@@ -1202,6 +1408,7 @@ enum ImportSource: Identifiable, Hashable {
         switch self {
         case .chromium(let s): return Chromium.places(in: s, profile: profile, limit: limit)
         case .mozilla(let s): return Mozilla.places(in: s, profile: profile, limit: limit)
+        case .webkit(let s): return WebKitBrowser.places(in: s, profile: profile, limit: limit)
         }
     }
 
@@ -1209,6 +1416,7 @@ enum ImportSource: Identifiable, Hashable {
         switch self {
         case .chromium(let s): return Chromium.icons(in: s, profile: profile, for: urls)
         case .mozilla(let s): return Mozilla.icons(in: s, profile: profile, for: urls)
+        case .webkit: return [:]
         }
     }
 
@@ -1216,12 +1424,50 @@ enum ImportSource: Identifiable, Hashable {
         switch self {
         case .chromium(let s): return try Chromium.read(s, profile: profile)
         case .mozilla(let s): return try Mozilla.read(s, profile: profile)
+        case .webkit: throw Chromium.Trouble.unreadable
         }
     }
 
     var importsPasswords: Bool {
-        if case .chromium(let source) = self { return source.importsPasswords }
+        switch self {
+        case .chromium(let source): return source.importsPasswords
+        case .mozilla: return true
+        // Kept in the Mac's own keychain, not the browser's files.
+        case .webkit: return false
+        }
+    }
+
+    /// Whether its open tabs can be read: not a WebKit browser's.
+    var readsOpenTabs: Bool {
+        if case .webkit = self { return false }
         return true
+    }
+
+    /// What can come over from it at all, whatever it holds now, in the
+    /// order the sheet lists them: the sheet and the Welcome say so beside it.
+    var canBring: [String] {
+        var out = ["bookmarks", "history"]
+        if importsPasswords { out.append("passwords") }
+        switch self {
+        case .chromium(let s) where s.name == "Arc": out.append("spaces & pins")
+        case .mozilla(let s) where s.keepsSpaces: out.append("spaces & pins")
+        case .chromium where keepsMoreSpaces: out.append("spaces & pins")
+        default: break
+        }
+        if readsOpenTabs { out.append("open tabs") }
+        return out
+    }
+
+    /// The same, as a line: "Bookmarks, history, passwords and open tabs".
+    var canBringLine: String {
+        let line = ListFormatter.localizedString(byJoining: canBring)
+        return line.prefix(1).uppercased() + line.dropFirst()
+    }
+
+    /// A WebKit browser's passwords are the Mac's own, in the Passwords app.
+    var passwordsInPasswordsApp: Bool {
+        if case .webkit = self { return true }
+        return false
     }
 
     /// Whether its passwords are behind a key macOS asks about.
@@ -1245,7 +1491,7 @@ enum ImportSource: Identifiable, Hashable {
     var profiles: [Profile] {
         switch self {
         case .chromium(let s):
-            let names = s.localState.names
+            let names = sidebarProfileNames.merging(s.localState.names) { own, _ in own }
             return s.profiles.map(\.lastPathComponent)
                 .filter { !["Guest Profile", "System Profile"].contains($0) }
                 .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
@@ -1256,6 +1502,10 @@ enum ImportSource: Identifiable, Hashable {
             return s.files.map { $0.deletingLastPathComponent().lastPathComponent }
                 .filter { seen.insert($0).inserted }
                 .map { Profile(id: $0, name: names[$0] ?? $0) }
+        case .webkit(let s):
+            let names = s.names
+            return s.profiles.map(\.lastPathComponent)
+                .map { Profile(id: $0, name: names[$0] ?? ($0 == "Defaults" ? "Default" : $0)) }
         }
     }
 
@@ -1278,6 +1528,8 @@ enum ImportSource: Identifiable, Hashable {
             if let usual = s.ini.usual, ids.contains(usual) { return usual }
             // The files come newest first.
             return ids.first
+        case .webkit:
+            return ids.first
         }
     }
 
@@ -1291,23 +1543,71 @@ enum ImportSource: Identifiable, Hashable {
         var passwords = 0
         /// Chrome Web Store ids, for a Chromium browser.
         var extensions: [String] = []
+        /// The open tabs and tab groups, for a Chromium or Gecko browser: read here,
+        /// off the main thread, and brought in from this as it is.
+        var session = SessionImport.Snapshot()
     }
 
     func preview(profile: String?) -> Preview {
         switch self {
         case .chromium(let s): return Chromium.preview(of: s, profile: profile)
         case .mozilla(let s): return Mozilla.preview(of: s, profile: profile)
+        case .webkit(let s): return WebKitBrowser.preview(of: s, profile: profile)
         }
     }
 
     static func installed() -> [ImportSource] {
         Chromium.installed().map(ImportSource.chromium) + Mozilla.installed().map(ImportSource.mozilla)
+            + WebKitBrowser.installed().map(ImportSource.webkit)
     }
 
-    /// Whether Safari is on this Mac: its data is kept from other apps, so
-    /// the sheet says how to export it instead.
+    /// Whether Safari is on this Mac and its files can't be read here (no
+    /// Full Disk Access, which Search never asks for): then the sheet says
+    /// how to export from it. When they can, it is in the list like any other.
     static var safari: Bool {
         FileManager.default.fileExists(atPath: "/Applications/Safari.app")
+            && !WebKitBrowser.installed().contains { $0.kind == .safari }
+    }
+}
+
+/// Import reads validate the opened descriptor, not just a path checked earlier.
+/// JSON has a byte limit both before and during reading, including file growth.
+enum ImportRead {
+    static let jsonLimit = 64 * 1024 * 1024
+
+    static func openRegular(_ url: URL, inside root: URL? = nil, limit: Int? = nil) throws -> Int32 {
+        let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        do {
+            var info = stat()
+            guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+                  info.st_size >= 0 else { throw Chromium.Trouble.unreadable }
+            if let limit, info.st_size > limit { throw Chromium.Trouble.unreadable }
+            if let root {
+                var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+                let result = path.withUnsafeMutableBufferPointer { fcntl(fd, F_GETPATH, $0.baseAddress!) }
+                guard result == 0 else { throw Chromium.Trouble.unreadable }
+                let opened = URL(fileURLWithPath: String(cString: path)).standardizedFileURL.path
+                let base = root.standardizedFileURL.path
+                guard opened.hasPrefix(base + "/") else { throw Chromium.Trouble.unreadable }
+            }
+            return fd
+        } catch {
+            close(fd)
+            throw error
+        }
+    }
+
+    static func data(_ url: URL, inside root: URL, limit: Int = jsonLimit) throws -> Data {
+        let fd = try openRegular(url, inside: root, limit: limit)
+        defer { close(fd) }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
+        var data = Data()
+        while let chunk = try handle.read(upToCount: min(64 * 1024, limit - data.count + 1)), !chunk.isEmpty {
+            guard chunk.count <= limit - data.count else { throw Chromium.Trouble.unreadable }
+            data.append(chunk)
+        }
+        return data
     }
 }
 
@@ -1324,46 +1624,30 @@ final class Snapshot {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         file = folder.appendingPathComponent(source.lastPathComponent)
         do {
-            try FileManager.default.copyItem(at: source, to: file)
+            try Self.copyRegular(source, to: file)
+            for side in ["-wal", "-shm"] {
+                let beside = URL(fileURLWithPath: source.path + side)
+                try Self.copyRegular(beside, to: URL(fileURLWithPath: file.path + side), optional: true)
+            }
         } catch {
             try? FileManager.default.removeItem(at: folder)
             throw error
         }
-        for side in ["-wal", "-shm"] {
-            let beside = URL(fileURLWithPath: source.path + side)
-            guard FileManager.default.fileExists(atPath: beside.path) else { continue }
-            try? FileManager.default.copyItem(at: beside, to: URL(fileURLWithPath: file.path + side))
-        }
+    }
+
+    /// Open without following a final link, then copy from that descriptor.
+    /// Checking a path and opening it later could copy a replacement link.
+    private static func copyRegular(_ source: URL, to target: URL, optional: Bool = false) throws {
+        let input: Int32
+        do { input = try ImportRead.openRegular(source) }
+        catch let error as POSIXError where optional && error.code == .ENOENT { return }
+        defer { close(input) }
+        let output = open(target.path, O_WRONLY | O_CREAT | O_EXCL, S_IRUSR | S_IWUSR)
+        guard output >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        defer { close(output) }
+        guard fcopyfile(input, output, nil, copyfile_flags_t(COPYFILE_DATA)) == 0
+        else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
     }
 
     deinit { try? FileManager.default.removeItem(at: folder) }
-}
-
-/// One query on a snapshot, opened read-only: the copy, the database and
-/// the statement, closed and gone together. Nil when either won't open.
-final class Query {
-    let statement: OpaquePointer
-    private let db: OpaquePointer
-    private let copy: Snapshot
-
-    init?(_ copy: Snapshot, _ sql: String) {
-        var db: OpaquePointer?
-        guard sqlite3_open_v2(copy.file.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else {
-            sqlite3_close(db)
-            return nil
-        }
-        var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else {
-            sqlite3_close(db)
-            return nil
-        }
-        self.copy = copy
-        self.db = db
-        self.statement = statement
-    }
-
-    deinit {
-        sqlite3_finalize(statement)
-        sqlite3_close(db)
-    }
 }

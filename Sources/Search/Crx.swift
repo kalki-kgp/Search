@@ -18,7 +18,7 @@ import Security
 
 enum Crx {
     enum Refused: LocalizedError {
-        case notAnID, download(Int), empty, notCrx, unsignedOrWrong, unpack
+        case notAnID, download(Int), empty, notCrx, unsignedOrWrong, unpack, theme
 
         var errorDescription: String? {
             switch self {
@@ -28,8 +28,19 @@ enum Crx {
             case .notCrx: return "What came back isn't a Chrome extension"
             case .unsignedOrWrong: return "The extension's signature doesn't hold up"
             case .unpack: return "The extension couldn't be unpacked"
+            case .theme: return "Chrome themes aren't supported in Search. Colour a space from its menu › Colour…, or choose a new tab's picture in Settings › Themes"
             }
         }
+    }
+
+    /// A Chrome theme: a manifest with "theme", which only Chrome's own
+    /// window draws from. Search has nothing to paint with it, so it would
+    /// install and change nothing (idea 1326): refused, saying where
+    /// Search's own colours are.
+    static func isTheme(_ folder: URL) -> Bool {
+        guard let data = try? Data(contentsOf: folder.appendingPathComponent("manifest.json")),
+              let manifest = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return false }
+        return manifest["theme"] != nil
     }
 
     /// The version of Chrome the store is told it is talking to, and the one
@@ -54,12 +65,15 @@ enum Crx {
         realpath(folder.path, nil).map { real in defer { free(real) }; return String(cString: real) } ?? folder.standardizedFileURL.path
     }
 
+    private static let idExpression = try! NSRegularExpression(pattern: "(?<![a-z])([a-p]{32})(?![a-z])")
+    private static let storeDetailExpression = try! NSRegularExpression(pattern: #"^/detail/(?:[^/]+/)?([a-p]{32})(?:/.*)?$"#)
+    private static let webstoreDetailExpression = try! NSRegularExpression(pattern: #"^/webstore/detail/(?:[^/]+/)?([a-p]{32})(?:/.*)?$"#)
+
     /// Thirty-two letters from a to p, wherever they are — a bare id, a store
     /// link, an old chrome.google.com/webstore link.
     static func id(in text: String) -> String? {
-        let pattern = try! NSRegularExpression(pattern: "(?<![a-z])([a-p]{32})(?![a-z])")
         let range = NSRange(text.startIndex..., in: text)
-        guard let match = pattern.firstMatch(in: text.lowercased(), range: range),
+        guard let match = idExpression.firstMatch(in: text.lowercased(), range: range),
               let found = Range(match.range(at: 1), in: text)
         else { return nil }
         return text[found].lowercased()
@@ -71,14 +85,14 @@ enum Crx {
     static func storeID(of url: URL) -> String? {
         guard url.scheme?.lowercased() == "https", url.user == nil, url.password == nil else { return nil }
         let host = url.host()?.lowercased() ?? ""
-        let pattern: String
+        let expression: NSRegularExpression
         switch host {
-        case "chromewebstore.google.com": pattern = #"^/detail/(?:[^/]+/)?([a-p]{32})(?:/.*)?$"#
-        case "chrome.google.com": pattern = #"^/webstore/detail/(?:[^/]+/)?([a-p]{32})(?:/.*)?$"#
+        case "chromewebstore.google.com": expression = storeDetailExpression
+        case "chrome.google.com": expression = webstoreDetailExpression
         default: return nil
         }
         let path = url.path
-        guard let match = try? NSRegularExpression(pattern: pattern).firstMatch(in: path, range: NSRange(path.startIndex..., in: path)),
+        guard let match = expression.firstMatch(in: path, range: NSRange(path.startIndex..., in: path)),
               let found = Range(match.range(at: 1), in: path)
         else { return nil }
         return String(path[found])
@@ -95,10 +109,63 @@ enum Crx {
         return parts.url!
     }
 
+    /// Asking the store whether there is a newer version, as Chrome asks it
+    /// (extensions/browser/updater: manifest_fetch_data.cc for `x`,
+    /// update_query_params.cc for the rest, the traffic headers from
+    /// extension_downloader.cc), the way Chrome's own "Update" button asks:
+    /// installsource=ondemand, in the foreground. Asked as a background
+    /// check, without it, the store answered `noupdate` for Bitwarden from
+    /// 19 Nov 2026, whatever version was named and from Chrome's own update
+    /// protocol too, while handing 2026.11.0 to every new install (most
+    /// likely a rollout in stages, idea 992). Search has no Update button,
+    /// so it asks as one: an update gets what a new install gets. No ping,
+    /// brand or language: nothing about the person or their use.
+    static func updateCheckRequest(id: String, version: String, base: String = updateBase) -> URLRequest? {
+        guard var parts = URLComponents(string: base) else { return nil }
+        #if arch(arm64)
+        let arch = "arm64", nacl = "arm"
+        #else
+        let arch = "x64", nacl = "x86-64"
+        #endif
+        let query: [(String, String)] = [
+            ("response", "updatecheck"),
+            ("os", "mac"),
+            ("arch", arch),
+            ("os_arch", arch == "arm64" ? "arm64" : "x86_64"),
+            ("nacl_arch", nacl),
+            ("prod", "chromecrx"),
+            ("prodchannel", ""),
+            ("prodversion", chromeVersion),
+            ("acceptformat", "crx3"),
+            ("x", "id=\(id)&v=\(version)&installsource=ondemand&installedby=internal&uc"),
+        ]
+        // x is one parameter holding its own & and =, escaped as Chrome
+        // sends it; URLQueryItem would leave them bare.
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.remove(charactersIn: "&=+")
+        parts.percentEncodedQuery = query.map { name, value in
+            name + "=" + (value.addingPercentEncoding(withAllowedCharacters: allowed) ?? "")
+        }.joined(separator: "&")
+        guard let url = parts.url else { return nil }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 60
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue("fg", forHTTPHeaderField: "X-Goog-Update-Interactivity")
+        request.setValue(id, forHTTPHeaderField: "X-Goog-Update-AppId")
+        request.setValue("chromecrx-\(chromeVersion)", forHTTPHeaderField: "X-Goog-Update-Updater")
+        return request
+    }
+
+    /// Where updates are asked about; a test run may point it elsewhere
+    /// (the bench's ext-check), to see a failed check retried.
+    static var updateBase = "https://clients2.google.com/service/update2/crx"
+
     static func fetch(_ id: String) async throws -> Data {
         var request = URLRequest(url: downloadURL(for: id))
         request.timeoutInterval = 60
-        let (data, response) = try await URLSession.shared.data(for: request)
+        // Not URLSession.shared, which takes no configuration and so could
+        // never be proxied: the Web Store would name every extension you add.
+        let (data, response) = try await ProxyNetwork.session.data(for: request)
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             throw Refused.download(http.statusCode)
         }

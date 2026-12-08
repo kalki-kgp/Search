@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 import Security
 import LocalAuthentication
 
@@ -21,8 +22,9 @@ struct Login: Identifiable, Equatable, Hashable {
     /// written down, is never handed to a page anyone on the way could have
     /// written.
     var clear = false
+    var http: HTTPAuthSpace? = nil
 
-    var id: String { host + "\u{1}" + user }
+    var id: String { host + "\u{1}" + user + (http.map { "\u{1}" + $0.id } ?? "") }
 }
 
 /// One item as a list needs it: the site, the account, and when it was last
@@ -38,14 +40,18 @@ struct Kept: Identifiable, Equatable, Hashable {
     var used: Date?
     /// Kept from a page sent in the clear, over plain http. See `Login`.
     var clear = false
+    var http: HTTPAuthSpace? = nil
+    var reference: Data? = nil
 
-    var id: String { host + "\u{1}" + user }
+    var id: String { host + "\u{1}" + user + (http.map { "\u{1}" + $0.id } ?? "") }
 }
 
 enum Vault {
     /// What every item of ours is tagged with. A test run tags its own, so a
     /// password saved while trying something never sits among the real ones.
     private static let label = Store.world.map { "Search (\($0))" } ?? "Search"
+    private static var httpLabel: String { label + " HTTP" }
+    private static var httpDomainPrefix: String { Store.world.map { "Search test \($0):" } ?? "" }
 
     // MARK: - reading
 
@@ -55,10 +61,24 @@ enum Vault {
     /// saved passwords it could never read back. So: the list first, without
     /// secrets, then each secret on its own.
 
-    /// What is kept for a host, exactly. See `logins(matching:)` for the
-    /// version that also looks across a site's subdomains.
-    static func logins(for host: String) -> [Login] {
-        rows(where: [kSecAttrServer as String: host]).compactMap(login(from:))
+    /// What is kept for a host, exactly, without secrets. See
+    /// `kept(matching:)` for the version that also looks across a site's
+    /// subdomains.
+    ///
+    /// No secret is read here, and none is read for a list. Every secret
+    /// read is the keychain's to allow: one kept by a build signed by
+    /// someone else — the release, before a build of your own — asks for
+    /// the login password, once per item, and a Deny is never remembered.
+    /// Reading every account's secret to draw the list under a sign-in box
+    /// asked for each of them each time the caret went in.
+    static func kept(for host: String) -> [Kept] {
+        rows(where: [kSecAttrServer as String: host]).compactMap(kept(from:)).filter { $0.http == nil }
+    }
+
+    /// Whether an account kept for `server` is offered on `host`: the same
+    /// host, or with `wide`, another host of the same site.
+    static func belongs(_ server: String, to host: String, wide: Bool = true, domain: String? = nil) -> Bool {
+        server == host || (wide && registrable(server) == (domain ?? registrable(host)))
     }
 
     /// The keychain matches a server name exactly, and a sign-in rarely lives
@@ -66,24 +86,72 @@ enum Vault {
     /// password was kept for example.com. So the site is matched as a site:
     /// the host first, then anything sharing its registrable domain.
     ///
-    /// `secrets: false` is for the list under a field: names only, so clicking
-    /// into a box reads no password (each read is a keychain prompt for an
-    /// app whose signature changed). The one picked is read in `secret(of:)`.
-    static func logins(matching host: String, secrets: Bool = true) -> [Login] {
+    /// `wide` false: the host alone. For a box that only might be a sign-in's
+    /// — accounts.google.com's Gmail account has nothing to do in a project's
+    /// name on console.cloud.google.com.
+    static func kept(matching host: String, wide: Bool = true) -> [Kept] {
         let domain = registrable(host)
-        let exact = rows(where: [kSecAttrServer as String: host]).compactMap { login(from: $0, secret: secrets) }
-        let wider = rows(where: [:])
-            .filter { ($0[kSecAttrServer as String] as? String).map { $0 != host && registrable($0) == domain } ?? false }
-            .compactMap { login(from: $0, secret: secrets) }
-        return (exact + wider).sorted { ($0.used ?? .distantPast) > ($1.used ?? .distantPast) }
+        let exact = kept(for: host)
+        let wider = !wide ? [] : rows(where: [:])
+            .filter { ($0[kSecAttrServer as String] as? String).map { $0 != host && belongs($0, to: host, domain: domain) } ?? false }
+            .compactMap(kept(from:))
+            .filter { $0.http == nil }
+        // The host's own accounts first, the site's others after them: each
+        // group newest first.
+        let newest: (Kept, Kept) -> Bool = { ($0.used ?? .distantPast) > ($1.used ?? .distantPast) }
+        return exact.sorted(by: newest) + wider.sorted(by: newest)
     }
 
     /// Everything this app holds, as the list needs it: no secrets. Each one
     /// is `secret(of:)`, a call of its own, and only when it is asked for.
     /// Read on demand and never kept in a property.
     static func all() -> [Kept] {
-        rows(where: [:]).compactMap(kept(from:))
-            .sorted { $0.host == $1.host ? $0.user < $1.user : $0.host < $1.host }
+        (rows(where: [:]) + rows(where: [kSecAttrLabel as String: httpLabel])).compactMap(kept(from:))
+            .sorted { $0.id < $1.id }
+    }
+
+    static func kept(forHTTP space: HTTPAuthSpace) -> [Kept] {
+        rows(where: httpAttributes(space)).compactMap(kept(from:)).filter { $0.http == space }
+            .sorted {
+                if $0.used != $1.used { return ($0.used ?? .distantPast) > ($1.used ?? .distantPast) }
+                return $0.user < $1.user
+            }
+    }
+
+    static func httpCredential(for space: HTTPAuthSpace) -> HTTPAuthCredential? {
+        guard let kept = kept(forHTTP: space).first, let login = login(kept) else { return nil }
+        return HTTPAuthCredential(user: login.user, password: login.password)
+    }
+
+    // Native HTTP keychain entries can be consumed by WebKit before fill
+    // approval. These use the vault's app-managed password category instead.
+    private static func httpAttributes(_ space: HTTPAuthSpace) -> [String: Any] {
+        return [kSecAttrServer as String: space.host,
+                kSecAttrLabel as String: httpLabel,
+                kSecAttrPort as String: space.port,
+                kSecAttrSecurityDomain as String: httpDomainPrefix + space.id,
+                kSecAttrProtocol as String: space.scheme == "https" ? kSecAttrProtocolHTTPS : kSecAttrProtocolHTTP,
+                kSecAttrAuthenticationType as String: kSecAttrAuthenticationTypeHTMLForm]
+    }
+
+    private static func http(from row: [String: Any], host: String) -> HTTPAuthSpace? {
+        guard let domain = row[kSecAttrSecurityDomain as String] as? String, domain.hasPrefix(httpDomainPrefix),
+              let space = try? JSONDecoder().decode(HTTPAuthSpace.self, from: Data(domain.dropFirst(httpDomainPrefix.count).utf8)), space.host == host
+        else { return nil }
+        return space
+    }
+
+    private static func identity(_ kept: Kept) -> [String: Any] {
+        if let reference = kept.reference { return [kSecValuePersistentRef as String: reference] }
+        var query: [String: Any] = [
+            kSecClass as String: kSecClassInternetPassword,
+            kSecAttrLabel as String: label,
+            kSecAttrServer as String: kept.host,
+            kSecAttrAccount as String: kept.user,
+        ]
+        if let http = kept.http { query.merge(httpAttributes(http)) { _, new in new } }
+        else { query[kSecAttrAuthenticationType as String] = kSecAttrAuthenticationTypeHTMLForm }
+        return query
     }
 
     /// The items' attributes — no secrets — narrowed by whatever is given.
@@ -92,6 +160,7 @@ enum Vault {
             kSecClass as String: kSecClassInternetPassword,
             kSecAttrLabel as String: label,
             kSecReturnAttributes as String: true,
+            kSecReturnPersistentRef as String: true,
             kSecMatchLimit as String: kSecMatchLimitAll,
         ]
         extra.forEach { query[$0] = $1 }
@@ -106,31 +175,34 @@ enum Vault {
         return rows
     }
 
-    /// One item's secret, by the two things that name it.
-    private static func secret(host: String, user: String) -> String? {
+    /// One item's secret, where a list holds only the item: read when a
+    /// password is shown or copied, and never as part of a list.
+    static func secret(of kept: Kept) -> String? {
+        var query = identity(kept)
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
         var out: CFTypeRef?
-        let status = SecItemCopyMatching([
-            kSecClass as String: kSecClassInternetPassword,
-            kSecAttrLabel as String: label,
-            kSecAttrServer as String: host,
-            kSecAttrAccount as String: user,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ] as CFDictionary, &out)
+        let status = SecItemCopyMatching(query as CFDictionary, &out)
         guard status == errSecSuccess, let data = out as? Data else {
             if status != errSecItemNotFound { NSLog("Vault: keychain read failed (%d)", status) }
             return nil
         }
-        return String(data: data, encoding: .utf8)
+        return decoded(data)
     }
 
-    /// One item's secret, where a list holds only the item: read when a
-    /// password is shown or copied, and never as part of a list.
-    static func secret(of kept: Kept) -> String? { secret(host: kept.host, user: kept.user) }
+    /// A password as the keychain keeps it: its UTF-8, exactly as typed. Never
+    /// normalized either way: a site compares the bytes it was sent, and an
+    /// é typed (one character) and an é pasted from somewhere that writes it
+    /// as e + ◌́ are two passwords to it.
+    nonisolated static func encoded(_ password: String) -> Data? { Data(password.utf8) }
+    nonisolated static func decoded(_ data: Data) -> String? { String(data: data, encoding: .utf8) }
 
-    /// A login listed without its password (see `logins(matching:secrets:)`), read now.
-    static func secret(of login: Login) -> String? {
-        login.password.isEmpty ? secret(host: login.host, user: login.user) : login.password
+    /// Whether two passwords are the same one, as a site sees them: scalar
+    /// for scalar. Swift's == takes é and e + ◌́ for one, and a sign-in sent
+    /// in the other spelling was then taken as already kept — never offered
+    /// as an update, and the kept spelling filled in again and refused.
+    nonisolated static func same(_ one: String, _ other: String) -> Bool {
+        one.unicodeScalars.elementsEqual(other.unicodeScalars)
     }
 
     /// What an item's attributes say beyond its name: when it was last used,
@@ -144,39 +216,47 @@ enum Vault {
     }
 
     /// One item with its secret, for the paths that hand a password over:
-    /// filling a sign-in in, and telling whether one is already kept.
-    private static func login(from row: [String: Any]) -> Login? { login(from: row, secret: true) }
+    /// filling a sign-in in, and telling whether one is already kept. One
+    /// keychain read, for the one account picked.
+    static func login(_ kept: Kept) -> Login? {
+        guard let password = secret(of: kept) else { return nil }
+        return Login(host: kept.host, user: kept.user, password: password, used: kept.used, clear: kept.clear, http: kept.http)
+    }
 
-    private static func login(from row: [String: Any], secret withSecret: Bool) -> Login? {
-        guard let host = row[kSecAttrServer as String] as? String,
-              let user = row[kSecAttrAccount as String] as? String,
-              let password = withSecret ? secret(host: host, user: user) : ""
-        else { return nil }
-        let (used, clear) = noted(row)
-        return Login(host: host, user: user, password: password, used: used, clear: clear)
+    /// The account an item is kept under. A sign-in with a password box
+    /// alone — an access code, a dashboard's — is kept under no name, and
+    /// the keychain lists such an item with no account at all, not an
+    /// empty one: read as missing, it was saved and never offered again,
+    /// nor shown in Settings, nor forgotten.
+    private static func account(of row: [String: Any]) -> String {
+        row[kSecAttrAccount as String] as? String ?? ""
     }
 
     /// One item without its secret, for the list.
     private static func kept(from row: [String: Any]) -> Kept? {
-        guard let host = row[kSecAttrServer as String] as? String,
-              let user = row[kSecAttrAccount as String] as? String
-        else { return nil }
+        guard let host = row[kSecAttrServer as String] as? String else { return nil }
+        let user = account(of: row)
         let (used, clear) = noted(row)
-        return Kept(host: host, user: user, used: used, clear: clear)
+        let isHTTP = row[kSecAttrLabel as String] as? String == httpLabel
+        let http = isHTTP ? http(from: row, host: host) : nil
+        guard !isHTTP || http != nil else { return nil }
+        return Kept(host: host, user: user, used: used, clear: clear, http: http,
+                    reference: row[kSecValuePersistentRef as String] as? Data)
     }
 
     // MARK: - writing
 
     @discardableResult
-    static func save(host: String, user: String, password: String, used: Date? = nil, clear: Bool = false) -> Bool {
-        guard !host.isEmpty, !password.isEmpty,
-              let data = password.data(using: .utf8)
+    static func save(host: String, user: String, password: String, used: Date? = nil, clear: Bool = false,
+                     http: HTTPAuthSpace? = nil) -> Bool {
+        guard !host.isEmpty, !password.isEmpty, http == nil || http?.host == host,
+              let data = encoded(password)
         else { return false }
 
         // Ours only. Server and account alone also match what other apps
         // keep for the same site — git's token for github.com under your
         // username — and an update would write this password over it.
-        let identity: [String: Any] = [
+        let freshIdentity: [String: Any] = [
             kSecClass as String: kSecClassInternetPassword,
             kSecAttrServer as String: host,
             kSecAttrAccount as String: user,
@@ -191,29 +271,51 @@ enum Vault {
             kSecAttrAuthenticationType as String: kSecAttrAuthenticationTypeHTMLForm,
             kSecAttrProtocol as String: clear ? kSecAttrProtocolHTTP : kSecAttrProtocolHTTPS,
         ]
+        if let http { fields.merge(httpAttributes(http)) { _, new in new } }
         if let used { fields[kSecAttrComment as String] = String(used.timeIntervalSince1970) }
 
-        let status = SecItemUpdate(identity as CFDictionary, fields as CFDictionary)
-        if status == errSecSuccess { return true }
-        guard status == errSecItemNotFound else { return false }
+        if let http {
+            // An HTTP sign-in's own item, by its server, realm and method.
+            if let existing = kept(forHTTP: http).first(where: { $0.user == user }) {
+                return SecItemUpdate(identity(existing) as CFDictionary, fields as CFDictionary) == errSecSuccess
+            }
+        } else {
+            // A web form's: every item of ours with this server and account,
+            // as always (HTTP sign-ins have a label of their own).
+            let status = SecItemUpdate(freshIdentity as CFDictionary, fields as CFDictionary)
+            if status == errSecSuccess { return true }
+            guard status == errSecItemNotFound else { return false }
+        }
 
-        var fresh = identity.merging(fields) { _, new in new }
+        var fresh = freshIdentity.merging(fields) { _, new in new }
         fresh[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlocked
         return SecItemAdd(fresh as CFDictionary, nil) == errSecSuccess
     }
 
     /// It was just used to sign in. Lists put it first from now on.
     static func touch(_ login: Login) {
-        save(host: login.host, user: login.user, password: login.password, used: Date(), clear: login.clear)
+        save(host: login.host, user: login.user, password: login.password, used: Date(), clear: login.clear, http: login.http)
     }
 
-    static func forget(host: String, user: String) {
+    /// Whether the keychain let it go: Remove All… counts only those.
+    @discardableResult
+    static func forget(host: String, user: String) -> Bool {
         SecItemDelete([
             kSecClass as String: kSecClassInternetPassword,
             kSecAttrServer as String: host,
             kSecAttrAccount as String: user,
             kSecAttrLabel as String: label,
-        ] as CFDictionary)
+        ] as CFDictionary) == errSecSuccess
+    }
+
+    @discardableResult
+    static func forget(_ kept: Kept) -> Bool {
+        SecItemDelete(identity(kept) as CFDictionary) == errSecSuccess
+    }
+
+    @discardableResult
+    static func forgetHTTP(_ space: HTTPAuthSpace, user: String? = nil) -> Bool {
+        kept(forHTTP: space).filter { user == nil || $0.user == user }.map { forget($0) }.allSatisfy { $0 }
     }
 
     // MARK: - sites that asked not to be asked
@@ -232,17 +334,124 @@ enum Vault {
 
     /// A password is shown only to the person the Mac belongs to. Touch ID,
     /// the watch, or the account password — whatever the Mac itself takes.
-    static func prove(_ reason: String, _ done: @escaping (Bool) -> Void) {
+    @MainActor static func prove(_ reason: String, _ done: @escaping (Bool) -> Void) {
+        proofsAsked += 1
+        // A test run may stand in for the Mac saying it can't ask (bench
+        // `accounts` "proveError"), to see which of those lets it through.
+        if Store.testing, let code = cannotAsk {
+            done(nothingToProve(NSError(domain: LAErrorDomain, code: code.rawValue)))
+            return
+        }
+        // A test run answers as it answers Ask.sure (`ui confirm on|off`).
+        if Store.testing, let yes = Ask.testing {
+            done(yes)
+            return
+        }
         let context = LAContext()
         var trouble: NSError?
         guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &trouble) else {
-            // No way to ask at all — a Mac with no password set. Then there is
-            // nothing to prove.
-            done(true)
+            done(nothingToProve(trouble))
             return
         }
         context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { ok, _ in
             DispatchQueue.main.async { done(ok) }
+        }
+    }
+
+    /// How many times anything asked the Mac who you are, for the tests:
+    /// the eye on a password being typed in asks nothing (TypedPasswordBox).
+    @MainActor private(set) static var proofsAsked = 0
+
+    /// When the Mac can't ask at all, only a Mac with no password set has
+    /// nothing to prove. Any other reason it gives refuses: an error is
+    /// never taken for a yes.
+    nonisolated static func nothingToProve(_ trouble: NSError?) -> Bool {
+        trouble?.domain == LAErrorDomain && trouble?.code == LAError.Code.passcodeNotSet.rawValue
+    }
+
+    /// A test run's stand-in for `canEvaluatePolicy` failing with this.
+    @MainActor static var cannotAsk: LAError.Code?
+
+    // MARK: - before a fill
+
+    /// Settings › Passwords › Ask for Touch ID before filling (idea 993):
+    /// one of Search's own passwords goes into a page only once the Mac's
+    /// owner has said so — Touch ID, the watch, or the Mac's password where
+    /// there is no Touch ID — as Safari's "Use Touch ID to AutoFill" and
+    /// Chrome's "Use your screen lock when filling passwords" ask. Off unless
+    /// turned on. Apple Passwords' rows and extensions' fills are theirs to
+    /// guard, not this.
+    ///
+    /// One yes holds for `grace`, Chrome's minute, so a sign-in that wants
+    /// its password again a moment later, or a second tab of the same site,
+    /// isn't asked twice: for that site alone (its registrable domain), and
+    /// for private tabs or ordinary ones, whichever it was said in, never
+    /// both. It ends early when the screens sleep or lock, or the session
+    /// switches away. Every fill of a kept password goes through
+    /// `Browser.choose(_: Kept)`, by click, by Return or by a test's pick,
+    /// and that is where it asks: nothing is ever filled on page load.
+    @MainActor enum FillProof {
+        static let grace: TimeInterval = 60
+        /// When the owner last said yes, by site (`key`).
+        private static var provenAt: [String: Date] = [:]
+        /// A question is up: a second pick meanwhile fills nothing.
+        private(set) static var asking = false
+        /// How many times a fill asked, for a test run's bench `accounts`.
+        private(set) static var asked = 0
+        private static var watching = false
+
+        /// What a yes covers: the site's registrable domain, in private
+        /// tabs or in ordinary ones.
+        static func key(_ host: String, shy: Bool) -> String {
+            (shy ? "private " : "") + Vault.registrable(host)
+        }
+
+        /// Whether a yes for this site still holds; with no site, whether
+        /// any does (a test run's bench `accounts`).
+        static func fresh(_ host: String? = nil, shy: Bool = false, at now: Date = Date()) -> Bool {
+            let times = host.map { [provenAt[key($0, shy: shy)]].compactMap { $0 } } ?? Array(provenAt.values)
+            return times.contains { now.timeIntervalSince($0) >= 0 && now.timeIntervalSince($0) < grace }
+        }
+
+        /// `done(true)` once proven, or still within the grace for this site;
+        /// `false` for a cancel, a failure, or a question already up.
+        static func ask(_ host: String, shy: Bool, _ done: @escaping (Bool) -> Void) {
+            if fresh(host, shy: shy) { done(true); return }
+            guard !asking else { done(false); return }
+            watch()
+            asking = true
+            if Store.testing { asked += 1 }
+            let answered: (Bool) -> Void = { ok in
+                asking = false
+                if ok { provenAt[key(host, shy: shy)] = Date() }
+                done(ok)
+            }
+            // A test run never puts the Mac's own question on the screen: it
+            // answers as `ui confirm on|off` says, and no with nothing set.
+            if Store.testing, Ask.testing == nil { answered(false); return }
+            Vault.prove("fill your password for \(host)", answered)
+        }
+
+        /// The yes is spent: the next fill asks again.
+        static func forget() { provenAt = [:] }
+
+        /// A test run's, to look at the grace's end without waiting for it.
+        static func age(_ seconds: TimeInterval) {
+            guard Store.testing else { return }
+            for site in provenAt.keys { provenAt[site] = Date().addingTimeInterval(-seconds) }
+        }
+
+        private static func watch() {
+            guard !watching else { return }
+            watching = true
+            let spend: (Notification) -> Void = { _ in MainActor.assumeIsolated { forget() } }
+            let workspace = NSWorkspace.shared.notificationCenter
+            for name in [NSWorkspace.screensDidSleepNotification, NSWorkspace.willSleepNotification,
+                         NSWorkspace.sessionDidResignActiveNotification] {
+                workspace.addObserver(forName: name, object: nil, queue: .main, using: spend)
+            }
+            DistributedNotificationCenter.default().addObserver(
+                forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main, using: spend)
         }
     }
 
@@ -264,7 +473,7 @@ enum Vault {
         guard let url = URL(string: value), ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
               let host = url.host()?.lowercased()
         else { return "" }
-        return host.withoutWWW
+        return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
     }
 
     // MARK: - taking in an export

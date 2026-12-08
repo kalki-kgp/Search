@@ -17,7 +17,11 @@ import Foundation
 // file larger than any real sidebar isn't read at all.
 
 struct ArcSidebar: Equatable {
-    struct Item: Equatable { var title: String; var url: URL }
+    struct Item: Equatable {
+        var title: String
+        var url: URL
+        var name: String? = nil
+    }
     struct Folder: Equatable { var title: String; var items: [Node] }
     indirect enum Node: Equatable { case item(Item), folder(Folder) }
     struct Space: Equatable {
@@ -32,15 +36,37 @@ struct ArcSidebar: Equatable {
         var profile: String
         /// In Arc's order, folders kept as folders.
         var pinned: [Node]
+        /// One of Spaces.colours, and a gradient over it, for a browser
+        /// that keeps one (Zen's space themes); Arc's spaces come without.
+        var colour = 0
+        var gradient: SpaceGradient? = nil
+        /// Its own pins, for a browser that keeps them by space (Dia's,
+        /// Ardia's and Yab's favourites, Search's own squares); nil for the
+        /// favourites of its profile.
+        var favorites: [Item]? = nil
+        /// Its open tabs, asleep in it, each with its tab group's name: only
+        /// a Search spaces file brings these (see SpacesExport).
+        var open: [Open] = []
     }
+    struct Open: Equatable { var item: Item; var group: String? }
     /// The icons at the top, shared by every space of their profile.
     var favorites: [Item]
     /// The same, by the profile they belong to ("Default", "Profile 1"),
     /// for giving each space only its own profile's.
     var favoritesByProfile: [String: [Item]] = [:]
     var spaces: [Space]
+    /// What its profiles are called, by the key a space names its profile
+    /// with; nil for Arc's, read from its Local State.
+    var profileNames: [String: String]? = nil
+    /// Pins every space of this window's profile shows (Search's own, from
+    /// a spaces file): shared again, or each space's own with spaces off.
+    var everySpace: [Item] = []
+    /// Each space's name by the other browser's own id for it (Zen's
+    /// workspace), for the open tabs read from a file that doesn't name
+    /// the spaces (#1872).
+    var spaceNames: [String: String] = [:]
 
-    var pinnedCount: Int { spaces.reduce(0) { $0 + Arc.count($1.pinned) } }
+    var pinnedCount: Int { spaces.reduce(0) { $0 + Arc.count($1.pinned) + ($1.favorites?.count ?? 0) } }
 }
 
 enum Arc {
@@ -48,6 +74,26 @@ enum Arc {
     /// made-up one from its own folder.
     static var file: URL {
         Chromium.base.appendingPathComponent("Arc/StorableSidebar.json")
+    }
+
+    /// The names Arc shows for its profiles, by folder ("Profile 1" →
+    /// "Raycast"), from Chromium's Local State: only the names, nothing
+    /// else read from it. Empty when it can't be read.
+    static func profileNames() -> [String: String] {
+        let state = Chromium.base.appendingPathComponent("Arc/User Data/Local State")
+        guard let size = (try? FileManager.default.attributesOfItem(atPath: state.path))?[.size] as? NSNumber,
+              size.intValue <= 16 << 20,
+              let data = try? Data(contentsOf: state),
+              let top = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let cache = (top["profile"] as? [String: Any])?["info_cache"] as? [String: Any]
+        else { return [:] }
+        var names: [String: String] = [:]
+        for (folder, info) in cache {
+            guard let name = (info as? [String: Any])?["name"] as? String else { continue }
+            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { names[folder] = String(trimmed.prefix(60)) }
+        }
+        return names
     }
 
     /// Arc's sidebar for one profile ("Default", "Profile 1"), or for every
@@ -91,8 +137,12 @@ enum Arc {
                 if let tab = data["tab"] as? [String: Any] {
                     guard let url = page(tab["savedURL"] as? String) else { return nil }
                     total += 1
-                    let title = named(item["title"] as? String) ?? named(tab["savedTitle"] as? String) ?? url.host() ?? url.absoluteString
-                    return .item(.init(title: title, url: url))
+                    // Arc keeps a name typed for the tab on the item,
+                    // beside the page's own savedTitle inside the tab.
+                    let label = named(item["title"] as? String)
+                    let savedTitle = named(tab["savedTitle"] as? String)
+                    let title = savedTitle ?? label ?? url.host() ?? url.absoluteString
+                    return .item(.init(title: title, url: url, name: label == savedTitle ? nil : label))
                 }
                 if data["list"] != nil {
                     let inside = nodes(under: childID, depth: depth + 1)
@@ -154,7 +204,7 @@ enum Arc {
     }
 
     /// A web address, with any password in it left behind.
-    private static func page(_ text: String?) -> URL? {
+    static func page(_ text: String?) -> URL? {
         guard let text, var parts = URLComponents(string: text),
               let scheme = parts.scheme?.lowercased(), scheme == "http" || scheme == "https"
         else { return nil }
@@ -163,7 +213,7 @@ enum Arc {
         return parts.url
     }
 
-    private static func named(_ text: String?) -> String? {
+    static func named(_ text: String?) -> String? {
         guard let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
         return String(trimmed.prefix(300))
     }
@@ -181,9 +231,11 @@ enum Arc {
 
     /// Arc's emoji as the nearest of Search's space pictures (Spaces.icons),
     /// then the space's name, then a briefcase. The one table for both.
-    static func symbol(emoji: String?, arcIcon: String? = nil, name: String) -> String {
-        // One of Arc's own icons, {"icon": "bulb"}, in place of an emoji.
+    static func symbol(emoji: String?, arcIcon: String? = nil, zenIcon: String? = nil, name: String) -> String {
+        // One of Arc's own icons, {"icon": "bulb"}, in place of an emoji,
+        // or one of Zen's, by the name of its picture ("game-controller").
         if let arcIcon, let symbol = byArcIcon[arcIcon.lowercased()] { return symbol }
+        if let zenIcon, let symbol = byZenIcon[zenIcon.lowercased()] { return symbol }
         if let emoji {
             // The same emoji with or without the mark asking for its
             // coloured form (U+FE0F), which Arc writes on some.
@@ -210,6 +262,37 @@ enum Arc {
         "leaf": "leaf",
         "pizza": "cup.and.saucer",
     ]
+
+    /// Zen's space icons, by the name of the picture it draws
+    /// (chrome://browser/skin/zen-icons/selectable/<name>.svg).
+    private static let byZenIcon: [String: String] = {
+        var out: [String: String] = [:]
+        let groups: [(String, [String])] = [
+            ("airplane", ["airplane", "globe", "globe-1", "map", "location", "navigate", "planet"]),
+            ("dumbbell", ["american-football", "baseball", "weight"]),
+            ("cart", ["basket", "card", "wallet", "coins", "logo-usd", "shirt", "present"]),
+            ("house", ["bed"]),
+            ("book", ["book", "bookmark", "page", "logo-rss"]),
+            ("briefcase", ["briefcase", "inbox", "mail", "stats-chart", "time", "call", "chat"]),
+            ("paintpalette", ["brush", "palette", "shapes"]),
+            ("camera", ["image"]),
+            ("chevron.left.forwardslash.chevron.right", ["bug", "code", "logo-github", "extension-puzzle", "build", "construct"]),
+            ("terminal", ["terminal"]),
+            ("cup.and.saucer", ["cafe", "cutlery", "fast-food", "pizza", "egg", "ice-cream"]),
+            ("gamecontroller", ["game-controller"]),
+            ("heart", ["heart", "people"]),
+            ("leaf", ["leaf", "water", "paw", "fish"]),
+            ("lightbulb", ["lightning", "flame"]),
+            ("brain.head.profile", ["flask", "nuclear"]),
+            ("graduationcap", ["school"]),
+            ("music.note", ["music", "volume-high"]),
+            ("film", ["video", "ticket"]),
+            ("sparkles", ["star", "star-1", "tada", "rocket"]),
+            ("beach.umbrella", ["sun"]),
+        ]
+        for (symbol, names) in groups { for name in names { out[name] = symbol } }
+        return out
+    }()
 
     private static let byEmoji: [(String, [String])] = [
         ("briefcase", ["💼", "👔", "📊", "📈", "🗂"]),
@@ -256,14 +339,28 @@ enum Arc {
 }
 
 extension ImportSource {
-    /// Arc's spaces and pins, nil for any other browser.
+    /// The browser's spaces and pins — Arc's sidebar, or Zen's spaces read
+    /// into the same shape (see ImportZen.swift) — nil for any other.
     func arcSidebar(profile: String?) -> ArcSidebar? {
-        guard case .chromium(let source) = self, source.name == "Arc" else { return nil }
-        return Arc.sidebar(profile: profile)
+        switch self {
+        case .chromium(let source) where source.name == "Arc": return Arc.sidebar(profile: profile)
+        case .mozilla(let source) where source.keepsSpaces: return Zen.sidebar(in: source, profile: profile)
+        default: return moreSidebar(profile: profile)
+        }
     }
 
     func arcCounts(profile: String?) -> (spaces: Int, pinned: Int)? {
-        guard case .chromium(let source) = self, source.name == "Arc" else { return nil }
-        return Arc.counts(profile: profile)
+        switch self {
+        case .chromium(let source) where source.name == "Arc": return Arc.counts(profile: profile)
+        case .mozilla(let source) where source.keepsSpaces: return Zen.counts(in: source, profile: profile)
+        default: return moreCounts(profile: profile)
+        }
+    }
+
+    /// Whether its open tabs are its pinned tabs again, as Arc's session
+    /// file holds what its spaces do: then they don't come both ways.
+    var sessionRepeatsSpaces: Bool {
+        if case .chromium(let source) = self { return source.name == "Arc" }
+        return false
     }
 }

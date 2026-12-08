@@ -409,7 +409,7 @@ final class ExtensionCapture: NSObject, WKScriptMessageHandlerWithReply, Observa
         guard now != recordings else { return }
         recordings = now
         // The pill, and the mark on each recording tab (RecordingIndicator).
-        RecordingIndicator.shared.update(now.map { RecordingLine(id: $0.id, name: $0.name, what: $0.what) },
+        RecordingIndicator.shared.update(now.map { RecordingLine(id: $0.id, name: $0.name, what: $0.what, dismissible: $0.site) },
                                          pages: now.flatMap { webViews(of: $0.id) })
     }
 
@@ -428,7 +428,7 @@ final class ExtensionCapture: NSObject, WKScriptMessageHandlerWithReply, Observa
             guard let web = entry.web else { continue }
             let selector = NSSelectorFromString("_setDisplayCaptureState:completionHandler:")
             if web.responds(to: selector), let method = class_getMethodImplementation(type(of: web), selector) {
-                unsafeBitCast(method, to: SetDisplay.self)(web, selector, 0, nil)
+                unsafeBitCast(method, to: SetDisplay.self)(web, selector, 0, {})
             }
             // A site's Stop ends only its screen: the call it is on goes on.
             guard entry.extensionID != nil else { continue }

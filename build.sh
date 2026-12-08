@@ -104,7 +104,93 @@ MINIMUM="14.0"
 # 0.41 ms either way, measured interleaved on 1.0.4 (27 Sep 2026).
 SWIFTFLAGS=(-c "$CONFIG" --arch "$ARCH")
 [ "$CONFIG" = "release" ] && SWIFTFLAGS+=(-Xswiftc -Osize)
-swift build "${SWIFTFLAGS[@]}"
+
+# Developer tools packages (DevToolsPackages.swift): never in the app, each
+# a bundle Search downloads when asked, built for this chip like the app
+# and signed the same way (Developer ID with the hardened runtime, or
+# ad-hoc), for its own identifier, which Search checks before every load.
+# Each is a SwiftPM dynamic library product with a package.json beside its
+# sources (what the feed says of it); this makes, under $OUT/devtools/,
+# <Product>.bundle, its ZIP and <Product>.entry.json, the feed entry less
+# its address (write_devtools adds that). `./build.sh release devtools`
+# makes only these.
+DEVTOOLS_PACKAGES=(DevToolsLite DevToolsFull)
+build_devtools() {
+  local PRODUCT="$1"
+  local META="Sources/$PRODUCT/package.json"
+  local ID PVERSION API IDENT LIB DEST BUNDLE ZIP SIGNER
+  ID="$(plutil -extract id raw -o - "$META")"
+  PVERSION="$(plutil -extract version raw -o - "$META")"
+  API="$(plutil -extract api raw -o - "$META")"
+  IDENT="com.officecommun.search.devtools.$ID"
+  swift build "${SWIFTFLAGS[@]}" --product "$PRODUCT"
+  LIB="$(swift build "${SWIFTFLAGS[@]}" --show-bin-path)/lib$PRODUCT.dylib"
+  [ "$(lipo -archs "$LIB")" = "$ARCH" ] || { echo "$LIB is not a $ARCH library" >&2; exit 1; }
+  DEST="$OUT/devtools"
+  BUNDLE="$DEST/$PRODUCT.bundle"
+  rm -rf "$BUNDLE" "$DEST/$PRODUCT"-*.zip "$DEST/$PRODUCT.entry.json"
+  mkdir -p "$BUNDLE/Contents/MacOS" "$BUNDLE/Contents/Resources"
+  cp "$LIB" "$BUNDLE/Contents/MacOS/$PRODUCT"
+  if [ "$CONFIG" = "release" ]; then
+    dsymutil "$LIB" -o "$DEST/$PRODUCT.bundle.dSYM" 2>/dev/null || true
+    strip -x "$BUNDLE/Contents/MacOS/$PRODUCT"
+  fi
+  cp THIRD_PARTY_NOTICES.md "$BUNDLE/Contents/Resources/"
+  cat > "$BUNDLE/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key><string>$IDENT</string>
+  <key>CFBundleExecutable</key><string>$PRODUCT</string>
+  <key>CFBundleName</key><string>$PRODUCT</string>
+  <key>CFBundlePackageType</key><string>BNDL</string>
+  <key>CFBundleShortVersionString</key><string>$(plutil -extract display raw -o - "$META")</string>
+  <key>CFBundleVersion</key><string>$PVERSION</string>
+  <key>LSMinimumSystemVersion</key><string>$MINIMUM</string>
+  <key>NSPrincipalClass</key><string>$(plutil -extract principal raw -o - "$META" 2>/dev/null || echo SearchDevToolsLite)</string>
+  <key>SearchDevToolsAPI</key><integer>$API</integer>
+</dict>
+</plist>
+PLIST
+  SIGNER="${SEARCH_SIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null \
+    | grep -o '"Developer ID Application: [^"]*"' | head -1 | tr -d '"' || true)}"
+  # A release package is the Developer ID's or nothing: an ad-hoc one only
+  # when asked for by name (SEARCH_SIGN_IDENTITY=-, for the tests), never
+  # because no certificate was found. (A `release dmg` on a Mac without one
+  # stays a local try, unsigned feed and all, as the app beside it.)
+  if [ "$CONFIG" = "release" ] && [ "$STEP" != "dmg" ] && [ -z "$SIGNER" ]; then
+    echo "no Developer ID Application certificate for $PRODUCT — SEARCH_SIGN_IDENTITY=- for an ad-hoc test package" >&2
+    exit 1
+  fi
+  if [ -n "$SIGNER" ] && [ "$SIGNER" != "-" ]; then
+    codesign --force --timestamp --options runtime --identifier "$IDENT" --sign "$SIGNER" "$BUNDLE"
+  else
+    codesign --force --identifier "$IDENT" --sign - "$BUNDLE"
+  fi
+  codesign --verify --strict "$BUNDLE"
+  ZIP="$DEST/$PRODUCT-$ARCH-$PVERSION.zip"
+  # No resource forks, attributes or ACLs: Search refuses a package with
+  # any hidden entry, AppleDouble "._" files included.
+  ditto -c -k --norsrc --noextattr --noacl --keepParent "$BUNDLE" "$ZIP"
+  cp "$META" "$DEST/$PRODUCT.entry.json"
+  plutil -remove principal "$DEST/$PRODUCT.entry.json" 2>/dev/null || true
+  plutil -insert file -string "$(basename "$ZIP")" "$DEST/$PRODUCT.entry.json"
+  plutil -insert sha256 -string "$(shasum -a 256 "$ZIP" | cut -d' ' -f1)" "$DEST/$PRODUCT.entry.json"
+  plutil -insert size -integer "$(stat -f%z "$ZIP")" "$DEST/$PRODUCT.entry.json"
+  plutil -insert binary -string "$(shasum -a 256 "$BUNDLE/Contents/MacOS/$PRODUCT" | cut -d' ' -f1)" "$DEST/$PRODUCT.entry.json"
+  echo "devtools: $ZIP ($(stat -f%z "$ZIP") bytes)"
+  BUILT_DEVTOOLS="$BUILT_DEVTOOLS $PRODUCT "
+}
+# The packages built by this run: the feed only ever names those, never an
+# entry.json left in build/ by an earlier one.
+BUILT_DEVTOOLS=""
+if [ "$STEP" = "devtools" ]; then
+  for PACKAGE in "${DEVTOOLS_PACKAGES[@]}"; do build_devtools "$PACKAGE"; done
+  exit 0
+fi
+
+swift build "${SWIFTFLAGS[@]}" --product Search
 BINARY="$(swift build "${SWIFTFLAGS[@]}" --show-bin-path)/Search"
 [ "$(lipo -archs "$BINARY")" = "$ARCH" ] || { echo "$BINARY is not a $ARCH binary" >&2; exit 1; }
 
@@ -127,9 +213,9 @@ mv "$APP/Contents/MacOS/$NAME.sdk" "$APP/Contents/MacOS/$NAME"
 # and titles. The plist below points to it.
 cp Search.sdef "$APP/Contents/Resources/"
 
-# The ad blocker's list compiler (Shield/compiler, Rust, Brave's engine) sits
-# beside the app's own binary; the scriptlet library and the procedural-filter
-# and generic-filter scripts go in Resources. See Sources/Search/Shield.swift.
+# Brave's lists (ShieldLists.swift): the list compiler (Shield/compiler, Rust,
+# Brave's engine) sits beside the app's own binary; the scriptlet library and
+# the procedural-filter and generic-filter scripts go in Resources.
 CARGO="$(command -v cargo || echo "$HOME/.cargo/bin/cargo")"
 "$CARGO" build --release --quiet --manifest-path Shield/compiler/Cargo.toml
 cp Shield/compiler/target/release/shield-compiler "$APP/Contents/MacOS/shield-compiler"
@@ -207,6 +293,10 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>NSHighResolutionCapable</key><true/>
   <key>NSAppleScriptEnabled</key><true/>
   <key>OSAScriptingDefinition</key><string>Search.sdef</string>
+  <!-- Handoff of web pages (Handoff.swift): a page picked up from another
+       device opens here when Search is the default browser. -->
+  <key>NSUserActivityTypes</key>
+  <array><string>NSUserActivityTypeBrowsingWeb</string></array>
   <!-- Owning http and https is what sends a link clicked in Mail here.
        Appearing in Desktop & Dock → Default web browser also needs the
        XHTML document type below. -->
@@ -216,6 +306,16 @@ cat > "$APP/Contents/Info.plist" <<PLIST
       <key>CFBundleURLName</key><string>Web address</string>
       <key>CFBundleURLSchemes</key>
       <array><string>http</string><string>https</string></array>
+    </dict>
+    <!-- mailto, so Search can be the Mac's email app: an email link then
+         opens the webmail chosen in Settings › General › Email links open
+         in (Webmail.swift). Only ever made the default from that page's
+         button; with no webmail chosen, a link that comes anyway goes on to
+         the next mail app. -->
+    <dict>
+      <key>CFBundleURLName</key><string>Email address</string>
+      <key>CFBundleURLSchemes</key>
+      <array><string>mailto</string></array>
     </dict>
   </array>
   <key>CFBundleDocumentTypes</key>
@@ -253,6 +353,14 @@ cat > "$APP/Contents/Info.plist" <<PLIST
        whatever is running on localhost. -->
   <key>NSAppTransportSecurity</key>
   <dict><key>NSAllowsArbitraryLoads</key><true/></dict>
+  <!-- Since macOS 15, reaching a device on the local network (a .local
+       name, a router's or a printer's address) needs the user's yes, and
+       an app without this sentence is refused without being asked (#1348).
+       No NSBonjourServices: a page at printer.local is looked up by name,
+       not browsed for, and that list is only for browsing. Chrome lists
+       one, _googlecast._tcp, for casting; Safari, part of macOS, needs none. -->
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>Search uses the local network to open pages on devices and servers in your home or office, such as .local addresses.</string>
   <!-- A browser is asked for these by the pages it shows, not by itself. macOS
        still wants a sentence to put in its own prompt, and touching the APIs
        without one is a crash rather than a refusal. -->
@@ -269,6 +377,10 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <string>Websites you visit can ask for your location. Search asks you each time a site does, unless you choose Always allow for it; Settings › Privacy forgets those choices.</string>
   <key>NSDownloadsFolderUsageDescription</key>
   <string>Files you download are saved to your Downloads folder.</string>
+  <!-- Only once you turn on Settings › Passwords › Fill in your contact
+       details: your own card, never anyone else's (MeCard.swift). -->
+  <key>NSContactsUsageDescription</key>
+  <string>Search fills in forms with the details on your own card in Contacts, once you pick them under a box. It reads no one else's card and saves no copy of yours.</string>
 </dict>
 </plist>
 PLIST
@@ -305,6 +417,29 @@ if [ -f "Search.provisionprofile" ]; then
   cp "Search.provisionprofile" "$APP/Contents/embedded.provisionprofile"
   ENTITLEMENTS="Search.passkeys.entitlements"
   echo "passkeys: profile embedded"
+  # Sync with iCloud (ICloudSync.swift) needs the iCloud entitlements, and
+  # those only open with a profile that carries the container: signed with
+  # them and a profile from before, the app would not start. So they go in
+  # only when the profile names iCloud.com.officecommun.search; otherwise
+  # the build is as before and Settings says it needs a new one. Of the
+  # two keys a profile may or may not carry (the container's environment,
+  # the pushes), only what it does carry is kept.
+  PROFILE_PLIST="$(mktemp -t search-profile)"
+  security cms -D -i "Search.provisionprofile" > "$PROFILE_PLIST" 2>/dev/null || true
+  profile_has() { /usr/libexec/PlistBuddy -c "Print :Entitlements:$1" "$PROFILE_PLIST" >/dev/null 2>&1; }
+  if /usr/libexec/PlistBuddy -c "Print :Entitlements:com.apple.developer.icloud-container-identifiers" "$PROFILE_PLIST" 2>/dev/null \
+      | grep -q "iCloud.com.officecommun.search"; then
+    ENTITLEMENTS="build/Search.icloud.entitlements"
+    mkdir -p build
+    cp "Search.icloud.entitlements" "$ENTITLEMENTS"
+    for key in com.apple.developer.icloud-container-environment com.apple.developer.aps-environment; do
+      profile_has "$key" || /usr/libexec/PlistBuddy -c "Delete :$key" "$ENTITLEMENTS" >/dev/null
+    done
+    echo "iCloud: the profile carries iCloud.com.officecommun.search, Sync with iCloud is in"
+  else
+    echo "iCloud: the profile has no iCloud container, built without Sync with iCloud (Settings says it needs a new build)"
+  fi
+  rm -f "$PROFILE_PLIST"
 fi
 # No Developer ID: a local certificate that stays the same across builds
 # (scripts make one, "Kalki Local Signing"), so the keychain and privacy
@@ -384,9 +519,79 @@ if [ -f NOTES.md ]; then
   NOTES="$(awk 'NF { printf "%s%s", (n++ ? " " : ""), $0; next } n { exit }' NOTES.md \
     | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')"
 fi
+# The AI add-on's engine (engine.sh), when this release offers one: Apple
+# Silicon only for now. SEARCH_AI_ENGINE_VERSION names it — a number that
+# only goes up, as Search never takes a lower one — and the signed,
+# notarised binary in build/engine/ goes beside the other files, under ai/,
+# with its hash and size in the feed. The feed's own signature is what
+# vouches for them; Search then checks the engine's signature itself.
+AIBLOCK=""
+write_engine() {
+  local ENGINE="build/engine/search-ai-engine-arm64"
+  [ "$ARCH" = "arm64" ] && [ -n "${SEARCH_AI_ENGINE_VERSION:-}" ] || return 0
+  [[ "$SEARCH_AI_ENGINE_VERSION" =~ ^[0-9]+$ ]] || { echo "SEARCH_AI_ENGINE_VERSION is a whole number" >&2; exit 1; }
+  [ -f "$ENGINE" ] || { echo "$ENGINE is missing — ./engine.sh arm64 makes it" >&2; exit 1; }
+  codesign --verify --strict -R='anchor apple generic and identifier "com.officecommun.search.ai-engine" and certificate leaf[subject.OU] = "7BYKA895MC"' "$ENGINE" \
+    || { echo "$ENGINE isn't signed with the Developer ID as com.officecommun.search.ai-engine" >&2; exit 1; }
+  local FILE="search-ai-engine-arm64-$SEARCH_AI_ENGINE_VERSION"
+  mkdir -p "$OUT/ai"
+  cp "$ENGINE" "$OUT/ai/$FILE"
+  AIBLOCK=",
+  \"ai\": {\"engine\": {\"version\": $SEARCH_AI_ENGINE_VERSION, \"url\": \"$BASE/ai/$FILE\", \"sha256\": \"$(shasum -a 256 "$ENGINE" | cut -d' ' -f1)\", \"size\": $(stat -f%z "$ENGINE")}}"
+  echo "engine: $OUT/ai/$FILE"
+}
+# The developer tools packages for this chip, built and signed by
+# build_devtools, each served from devtools/ beside the other files, with
+# its hash, size and its executable's hash in the feed. As for the engine,
+# the feed's signature vouches for them; Search checks each package's own
+# signature before every load.
+DEVBLOCK=""
+write_devtools() {
+  local ENTRIES="" PACKAGE ENTRY
+  for PACKAGE in "${DEVTOOLS_PACKAGES[@]}"; do
+    case "$BUILT_DEVTOOLS" in *" $PACKAGE "*) ;; *) build_devtools "$PACKAGE" ;; esac
+    ENTRY="$OUT/devtools/$PACKAGE.entry.json.feed"
+    cp "$OUT/devtools/$PACKAGE.entry.json" "$ENTRY"
+    plutil -insert url -string "$BASE/devtools/$(plutil -extract file raw -o - "$ENTRY")" "$ENTRY"
+    plutil -remove file "$ENTRY"
+    plutil -convert json -r "$ENTRY"
+    ENTRIES="$ENTRIES${ENTRIES:+,}
+$(cat "$ENTRY")"
+    rm -f "$ENTRY"
+  done
+  [ -n "$ENTRIES" ] && DEVBLOCK=",
+  \"devtools\": [$ENTRIES]"
+  echo "devtools: ${#DEVTOOLS_PACKAGES[@]} package(s) in the feed"
+}
+# ML-DSA-65, on top of the Developer ID signature (idea 1722): the private
+# key from SEARCH_MLDSA_KEY_FILE (a file scripts/mldsa-keygen wrote) or
+# SEARCH_MLDSA_KEYCHAIN (the service of a generic password holding the same
+# text), never from the repo. Asked for and not possible → stop. Once
+# Updater.postQuantumKey is set, ship insists on it.
+sign_postquantum() {
+  local PUBLIC
+  PUBLIC="$(sed -n 's/.*static let postQuantumKey = "\([A-Za-z0-9+/=]*\)".*/\1/p' Sources/Search/Updater.swift)"
+  if [ -n "${SEARCH_MLDSA_KEY_FILE:-}" ] || [ -n "${SEARCH_MLDSA_KEYCHAIN:-}" ]; then
+    [ -n "$PUBLIC" ] || { echo "asked to sign the feed with ML-DSA, but Updater.postQuantumKey is empty — paste the key scripts/mldsa-keygen printed" >&2; exit 1; }
+    if [ -n "${SEARCH_MLDSA_KEY_FILE:-}" ]; then
+      [ -r "$SEARCH_MLDSA_KEY_FILE" ] || { echo "SEARCH_MLDSA_KEY_FILE: can't read $SEARCH_MLDSA_KEY_FILE" >&2; exit 1; }
+      swift scripts/mldsa.swift sign "$1/appcast.json" "$1/appcast.json.mldsa65" "$PUBLIC" < "$SEARCH_MLDSA_KEY_FILE"
+    else
+      security find-generic-password -s "$SEARCH_MLDSA_KEYCHAIN" -w \
+        | swift scripts/mldsa.swift sign "$1/appcast.json" "$1/appcast.json.mldsa65" "$PUBLIC"
+    fi
+    [ -s "$1/appcast.json.mldsa65" ] || { echo "no ML-DSA signature came out — not packing the feed" >&2; exit 1; }
+    echo "signed (ML-DSA-65): $1/appcast.json.mldsa65"
+  elif [ -n "$PUBLIC" ] && [ "$STEP" = "ship" ]; then
+    echo "Updater.postQuantumKey is set: ship signs the feed with ML-DSA too — set SEARCH_MLDSA_KEY_FILE or SEARCH_MLDSA_KEYCHAIN" >&2
+    exit 1
+  fi
+}
 write_appcast() {
   local DMGSHA
   DMGSHA="$(shasum -a 256 "$DMG" | cut -d' ' -f1)"
+  write_engine
+  write_devtools
   cat > "$OUT/appcast.json" <<JSON
 {
   "version": "$VERSION",
@@ -396,7 +601,7 @@ write_appcast() {
   "sha256": "$SHA",
   "dmgSha256": "$DMGSHA",
   "notes": "$NOTES",
-  "minimumSystemVersion": "$MINIMUM"
+  "minimumSystemVersion": "$MINIMUM"$AIBLOCK$DEVBLOCK
 }
 JSON
   echo "wrote: $OUT/appcast.json ($VERSION, $ARCH, build $BUILD)"
@@ -410,7 +615,8 @@ JSON
     SIGNED="$(mktemp -d)"
     cp "$OUT/appcast.json" "$SIGNED/appcast.json"
     codesign --force --timestamp --sign "$IDENTITY" --identifier com.officecommun.search.appcast "$SIGNED/appcast.json"
-    ditto -c -k --sequesterRsrc "$SIGNED/appcast.json" "$OUT/appcast.json.zip"
+    sign_postquantum "$SIGNED"
+    ditto -c -k --sequesterRsrc "$SIGNED" "$OUT/appcast.json.zip"
     rm -rf "$SIGNED"
     echo "signed: $OUT/appcast.json.zip"
   fi
@@ -421,7 +627,8 @@ if [ "$STEP" = "dmg" ]; then write_appcast; exit 0; fi
 # so it opens on a Mac that has never seen this app and is offline; the ZIP
 # is fetched by an app that already trusts it, and is left as hashed.
 [ -z "$IDENTITY" ] && { echo "can't ship without a Developer ID certificate" >&2; exit 1; }
-for FILE in "$DMG" "$ZIP"; do
+for PACKAGE in "${DEVTOOLS_PACKAGES[@]}"; do build_devtools "$PACKAGE"; done
+for FILE in "$DMG" "$ZIP" "$OUT"/devtools/*.zip; do
   xcrun notarytool submit "$FILE" --keychain-profile "${SEARCH_NOTARY_PROFILE:-search}" --wait
 done
 xcrun stapler staple "$DMG"

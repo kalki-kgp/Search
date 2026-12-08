@@ -13,6 +13,36 @@ final class FetchEntryTests: XCTestCase {
         NSApp.setActivationPolicy(.prohibited)
     }
 
+    func testCopyAddressOffersOnlyWhatAnotherAppCanFetch() {
+        func address(_ text: String) -> String? { Keep.address(of: URL(string: text)) }
+
+        // A signed link only works exactly as it was asked.
+        let signed = "https://cdn.example.test/a%20b.zip?x-amz-signature=a%2Fb+c&y=1#part"
+        XCTAssertEqual(address(signed), signed)
+        XCTAssertEqual(address("http://example.test/a.zip"), "http://example.test/a.zip")
+        XCTAssertEqual(address("https://me:made-up@example.test/a.zip"), "https://example.test/a.zip")
+
+        XCTAssertNil(address("blob:https://example.test/1234"))
+        XCTAssertNil(address("data:text/plain,hello"))
+        XCTAssertNil(address("file:///tmp/a.zip"))
+        XCTAssertNil(Keep.address(of: nil))
+        XCTAssertNil(FetchEntry(name: "a.zip", request: nil, webView: nil).address)
+    }
+
+    func testAListWrittenBeforeAddressesStillReads() throws {
+        let written = #"[{"name":"a.zip","from":"example.test","path":"/tmp/a.zip","date":0}]"#
+        let list = try JSONDecoder().decode([Keep].self, from: Data(written.utf8))
+        XCTAssertEqual(list.first?.name, "a.zip")
+        XCTAssertNil(list.first?.address)
+    }
+
+    func testAnAddressSurvivesTheListsFile() throws {
+        let keep = Keep(name: "a.zip", from: "example.test", path: "/tmp/a.zip", date: Date(timeIntervalSince1970: 0),
+                        address: "https://example.test/a.zip")
+        let read = try JSONDecoder().decode(Keep.self, from: JSONEncoder().encode(keep))
+        XCTAssertEqual(read, keep)
+    }
+
     func testFailedResumeDataAllowsResumeWithoutOriginalRequest() async throws {
         let webView = makeWebView()
         let entry = FetchEntry(name: "archive.zip", request: nil, webView: webView)
@@ -33,6 +63,34 @@ final class FetchEntryTests: XCTestCase {
         XCTAssertEqual(entry.state, .failed)
         XCTAssertFalse(entry.canResume)
         XCTAssertTrue(entry.canRetry)
+    }
+
+    func testADownloadThatStopsMovingSaysStalledUntilBytesComeAgain() async throws {
+        let entry = FetchEntry(name: "archive.zip", request: nil, webView: makeWebView())
+        entry.stallAfter = 0.05
+        let progress = Progress(totalUnitCount: 100)
+        progress.completedUnitCount = 10
+        entry.record(progress, trackFile: false)
+        XCTAssertFalse(entry.stalled)
+
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertTrue(entry.stalled)
+
+        progress.completedUnitCount = 20
+        entry.record(progress, trackFile: false)
+        XCTAssertFalse(entry.stalled)
+    }
+
+    func testAStalledDownloadThatFailsIsNoLongerStalled() async throws {
+        let entry = FetchEntry(name: "archive.zip", request: nil, webView: makeWebView())
+        entry.stallAfter = 0.05
+        let progress = Progress(totalUnitCount: 100)
+        progress.completedUnitCount = 10
+        entry.record(progress, trackFile: false)
+        entry.failed(NSError(domain: "DownloadFixture", code: 1), resumeData: nil)
+
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertFalse(entry.stalled)
     }
 
     func testPauseWithoutResumeDataBecomesRetryableWithVisibleReason() async throws {

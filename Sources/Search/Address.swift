@@ -8,7 +8,7 @@ enum Address {
     /// Schemes the window can show itself. Anything else typed with a scheme —
     /// mailto:, a custom app link — is somebody else's job and gets refused
     /// here rather than opening a blank tab.
-    private static let ours: Set<String> = ["http", "https", "file", "about", "data"]
+    private static let ours: Set<String> = ["http", "https", "file", "about", "data", InternalPage.scheme]
 
     /// An address typed for another app, as Safari takes vnc://, ssh:// or
     /// slack:// from its field: written with a scheme the window can't show,
@@ -60,7 +60,7 @@ enum Address {
         guard !head.contains("@") else { return nil }   // an email address
         // This Mac by its IPv6 address, [::1]:3000, is a place too.
         if head.hasPrefix("[::1]") { return URL(string: "http://" + text) }
-        let host = head.split(separator: ":").first.map(String.init) ?? String(head)
+        let host = (head.split(separator: ":").first ?? head).lowercased()
         guard looksLikeHost(host) else { return nil }
 
         // A local server almost never has a certificate, so https there is a
@@ -68,11 +68,19 @@ enum Address {
         // on the network by its name, printer.local or homeassistant.local.
         let local = host == "localhost"
             || host.hasSuffix(".localhost")
-            || host.hasSuffix(".local")
+            || lanName(host)
             || host == "127.0.0.1"
             || host == "0.0.0.0"
             || privateRange(host)
         return URL(string: (local ? "http://" : "https://") + text)
+    }
+
+    /// A name that only means something on a home or office network: Bonjour
+    /// (.local) and what routers hand out (.lan, .home, .home.arpa,
+    /// .localdomain, .internal). No certificate authority names these, so
+    /// https there is a failure, not a page.
+    static func lanName(_ host: String) -> Bool {
+        ["local", "lan", "home", "home.arpa", "localdomain", "internal"].contains { host == $0 || host.hasSuffix("." + $0) }
     }
 
     /// The private ranges, where Docker and many offices put their machines.
@@ -141,6 +149,14 @@ enum Address {
         return full
     }
 
+    /// The full address when the whole field shows its shortened form. A
+    /// partial selection, or text the person has changed, keeps native copy.
+    static func copied(_ text: String, selection: NSRange, from page: URL?) -> String? {
+        guard let page, text == editable(page), selection.location == 0,
+              selection.length == (text as NSString).length else { return nil }
+        return page.absoluteString
+    }
+
     /// An address as a row shows it: without a leading www.
     static func withoutWWW(_ address: String) -> String {
         address.lowercased().hasPrefix("www.") ? String(address.dropFirst(4)) : address
@@ -150,15 +166,8 @@ enum Address {
     /// with the parts nobody reads taken off.
     static func pretty(_ url: URL) -> String {
         guard let host = url.host() else { return url.absoluteString }
-        let bare = host.withoutWWW
+        let bare = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
         let path = url.path()
         return path.isEmpty || path == "/" ? bare : bare + path
     }
-}
-
-extension String {
-    /// Without a leading "www.": what a person would call the site. Only
-    /// the exact lowercase prefix, as every caller had it; a host is
-    /// lowercased first where that matters.
-    var withoutWWW: String { hasPrefix("www.") ? String(dropFirst(4)) : self }
 }

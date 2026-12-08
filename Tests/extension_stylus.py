@@ -36,6 +36,16 @@ STYLUS = "clngdbkpkpeebahjckkjfobafhncgmne"
 work = Path(tempfile.mkdtemp(prefix="search-stylus-"))
 
 
+def probe_copy():
+    app = work / "Search.app"
+    shutil.copytree(Path(sv.ROOT, "build", "Search.app"), app, symlinks=True)
+    subprocess.run(["/usr/libexec/PlistBuddy", "-c", f"Set :CFBundleIdentifier {BUNDLE}", str(app / "Contents/Info.plist")], check=True)
+    (app / "Contents/embedded.provisionprofile").unlink(missing_ok=True)
+    subprocess.run(["codesign", "-f", "-s", "-", "--entitlements", str(Path(sv.ROOT, "Search.entitlements")), "--deep", str(app)],
+                   check=True, capture_output=True)
+    return str(app)
+
+
 def popup(js):
     try:
         return sv.cmd({"do": "ext-popup", "id": STYLUS, "js": js}).get("value")
@@ -45,7 +55,7 @@ def popup(js):
 
 def main():
     t = sv.T()
-    sv.APP = sv.probe_copy(work, BUNDLE)
+    sv.APP = probe_copy()
     try:
         sv.setup()
         sv.launch()

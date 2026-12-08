@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import CryptoKit
+import OSLog
 import Security
 
 // Knowing when there is a newer one, and having it ready.
@@ -49,7 +50,7 @@ final class Updater: ObservableObject {
         #endif
     }()
 
-    private static var overridden: Bool {
+    static var overridden: Bool {
         Store.testing && ProcessInfo.processInfo.environment["SEARCH_FEED"] != nil
     }
 
@@ -133,6 +134,10 @@ final class Updater: ObservableObject {
     func checkIfDue(then say: @escaping (String) -> Void) {
         self.say = say
         Swap.sweep()
+        // A copy built and signed on this Mac, with no Team ID, can never
+        // take an update (Swap.install refuses it): no looks, no downloads,
+        // no notice of one it can't have. A test run still looks.
+        guard Store.testing || !Swap.builtHere else { return }
         // And again every hour for as long as the app is up — a browser that
         // is left open for a week would otherwise never look.
         if clock == nil {
@@ -168,7 +173,7 @@ final class Updater: ObservableObject {
         }
         guard !checking else { return }
         say?("Checking for updates…")
-        check { [weak self] found in
+        check(byHand: true) { [weak self] found in
             guard let self else { return }
             if found == nil { self.say?("Search is up to date"); return }
             // The waiting branch or `take` announces the next state afterward.
@@ -178,7 +183,7 @@ final class Updater: ObservableObject {
     /// Now, because somebody asked. `done` gets the newer build the feed
     /// names, or nil when this is the latest; what becomes of it after that
     /// is said through the line handed to `checkIfDue`.
-    func check(then done: @escaping (Release?) -> Void) {
+    func check(byHand: Bool = false, then done: @escaping (Release?) -> Void) {
         guard !checking else { return }
         checking = true
         Task { [weak self] in
@@ -193,7 +198,21 @@ final class Updater: ObservableObject {
                 return
             }
             done(found)
-            guard !installsOnItsOwn else { take(found); return }
+            guard !installsOnItsOwn else {
+                // An update that failed to go in after its download isn't
+                // fetched again at every hourly look: once a day at most,
+                // or by hand. 1.0.23 fetched the whole ZIP again every hour
+                // on a Mac where it never went in.
+                if byHand || Updater.retries(found, failed: failedInstall, now: Date()) {
+                    take(found)
+                } else {
+                    switch stage {
+                    case .fetching, .ready: break
+                    case .none, .offered, .waiting: stage = .offered(found)
+                    }
+                }
+                return
+            }
             switch stage {
             case .fetching, .ready: break
             case .waiting(let known) where known == found: break
@@ -202,6 +221,33 @@ final class Updater: ObservableObject {
                 say?("Search \(found.version) is out — choose Install Update in the Search menu")
             }
         }
+    }
+
+    /// The build that last failed to go in after its download, and when.
+    static let failedBuildKey = "update.failedBuild"
+    static let failedAtKey = "update.failedAt"
+    static let failedShaKey = "update.failedSha"
+    static let failedCountKey = "update.failedCount"
+
+    typealias Failure = (build: Int, sha: String?, at: Date, count: Int)
+
+    private var failedInstall: Failure? {
+        guard let build = Store.settings.object(forKey: Updater.failedBuildKey) as? Int,
+              let at = Store.settings.object(forKey: Updater.failedAtKey) as? Date else { return nil }
+        let sha = (Store.settings.string(forKey: Updater.failedShaKey)).flatMap { $0.isEmpty ? nil : $0 }
+        return (build, sha, at, max(1, Store.settings.integer(forKey: Updater.failedCountKey)))
+    }
+
+    /// Whether an hourly look fetches this update on its own: always,
+    /// unless this very file already failed to go in lately — then after a
+    /// day, two, four, and a week at most, the more times it failed. A
+    /// clock set back past the failure, a new file under the same build, or
+    /// Check for Updates… tries at once.
+    nonisolated static func retries(_ release: Release, failed: Failure?, now: Date) -> Bool {
+        guard let failed, failed.build == release.build, failed.sha == release.sha256 else { return true }
+        let age = now.timeIntervalSince(failed.at)
+        let wait = Double(min(7, 1 << min(failed.count - 1, 3))) * 24 * 60 * 60
+        return age < 0 || age >= wait
     }
 
     /// What a check that found nothing newer, or couldn't read the feed,
@@ -239,7 +285,7 @@ final class Updater: ObservableObject {
                     if Store.testing { Updater.diskVerdict = "verified" } else { NSWorkspace.shared.open(dmg) }
                 case .failure(let error):
                     Updater.diskVerdict = "refused: \(error)"
-                    say?("That download didn't check out — get Search from officecommun.com/search")
+                    say?("That download didn't check out — get Search from searchbrowser.app")
                 }
             }
         }
@@ -277,38 +323,46 @@ final class Updater: ObservableObject {
 
     private func landed(_ release: Release, worked: Bool) {
         guard case .fetching(let fetching) = stage, fetching == release else { return }
+        if worked {
+            for key in [Updater.failedBuildKey, Updater.failedAtKey, Updater.failedShaKey, Updater.failedCountKey] {
+                Store.settings.removeObject(forKey: key)
+            }
+        } else {
+            let same = failedInstall.map { $0.build == release.build && $0.sha == release.sha256 } ?? false
+            let count = same ? (failedInstall?.count ?? 0) + 1 : 1
+            Store.settings.set(release.build, forKey: Updater.failedBuildKey)
+            Store.settings.set(release.sha256 ?? "", forKey: Updater.failedShaKey)
+            Store.settings.set(Date(), forKey: Updater.failedAtKey)
+            Store.settings.set(count, forKey: Updater.failedCountKey)
+        }
         stage = worked ? .ready(release) : .offered(release)
         say?(worked
             ? "Search \(release.version) is ready — it's there the next time you open it"
             : "Search \(release.version) is out — choose Download Update in the Search menu")
     }
 
+    /// A test run's stage, set as told (the bench's `update stage`, and the
+    /// notice's tests): never in the browser people use.
+    func setStageForTest(_ stage: Stage) {
+        guard Store.testing else { return }
+        self.stage = stage
+    }
+
     /// Quit, and come back as the new one. A shell waits for this process
     /// to be gone before asking macOS to open the bundle again — `open` on a
-    /// running app only brings it forward. Quitting goes through NSApp so
-    /// everything that is written on the way out is written, the same as ⌘Q.
+    /// running app only brings it forward (see Relaunch for the wait).
+    /// Quitting goes through NSApp so everything that is written on the way
+    /// out is written, the same as ⌘Q.
     func relaunch() {
         let waiter = Process()
         waiter.executableURL = URL(fileURLWithPath: "/bin/sh")
-        waiter.arguments = [
-            "-c", "while kill -0 \"$1\" 2>/dev/null; do sleep 0.2; done; shift; exec \"$@\"",
-            "sh", String(ProcessInfo.processInfo.processIdentifier),
-        ] + Updater.reopen
+        waiter.arguments = Relaunch.arguments(
+            pid: ProcessInfo.processInfo.processIdentifier,
+            bundleIdentifier: Bundle.main.bundleIdentifier,
+            open: Relaunch.open(bundle: Bundle.main.bundleURL.path, environment: ProcessInfo.processInfo.environment)
+        )
         try? waiter.run()
         NSApp.terminate(nil)
-    }
-
-    /// `open` and what to give it: the bundle, and — for a test run — the
-    /// variables that made it a test run, since `open` starts from a fresh
-    /// environment and a relaunch must not land on the real data.
-    private static var reopen: [String] {
-        var arguments = ["/usr/bin/open"]
-        for key in ["SEARCH_PROBE", "SEARCH_FEED"] {
-            if let value = ProcessInfo.processInfo.environment[key] {
-                arguments += ["--env", "\(key)=\(value)"]
-            }
-        }
-        return arguments + [Bundle.main.bundleURL.path]
     }
 
     private static func fetch() async -> Release? {
@@ -337,6 +391,25 @@ final class Updater: ObservableObject {
             minimumSystemVersion: json["minimumSystemVersion"] as? String
         )
         release.dmgSha256 = dmgSha.flatMap { $0.isEmpty ? nil : $0 }
+        // The AI add-on's engine for this Mac, when the feed offers one: as
+        // signed as the release itself (see AIEngine).
+        if let engine = (json["ai"] as? [String: Any])?["engine"] as? [String: Any],
+           let version = (engine["version"] as? Int) ?? Int(engine["version"] as? String ?? ""),
+           let url = link(engine["url"]), url.scheme?.lowercased() == "https",
+           let sha = (engine["sha256"] as? String)?.lowercased(), sha.count == 64,
+           let size = (engine["size"] as? NSNumber)?.int64Value, size > 0, size < 64 << 20 {
+            let offer = AIEngine.Offer(version: version, url: url, sha256: sha, size: size)
+            await MainActor.run {
+                AIEngine.shared.offered = offer
+                AIEngine.shared.refreshState()
+            }
+        }
+        // Developer tools packages for this Mac, when the feed lists any (see
+        // DevToolsPackages): the list in Settings follows it.
+        // https on the feed's host, as the update's own links; plain http
+        // only for a test run handed SEARCH_FEED, as the feed itself.
+        let offers = DevToolsPackages.offers(from: json["devtools"]) { link($0) }
+        await MainActor.run { DevToolsPackages.shared.offered = offers }
         return release
     }
 
@@ -344,7 +417,7 @@ final class Updater: ObservableObject {
         var request = URLRequest(url: url)
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.timeoutInterval = 12
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
+        guard let (data, response) = try? await ProxyNetwork.session.data(for: request),
               (response as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true,
               data.count <= limit
         else { return nil }
@@ -379,7 +452,89 @@ final class Updater: ObservableObject {
               let requirement = Swap.developerID(team: team, identifier: feedIdentifier),
               SecStaticCodeCheckValidity(code, [], requirement) == errSecSuccess
         else { return nil }
+        // On top of the code signature, never instead of it: a post-quantum
+        // one beside the file, when there is one (idea 1722).
+        let verdict = postQuantum(data, signatureBeside: file)
+        log.notice("feed: post-quantum signature \(String(describing: verdict), privacy: .public)")
+        guard verdict.passes else { return nil }
         return data
+    }
+
+    // MARK: Post-quantum signature (ML-DSA-65), on top of Developer ID
+    //
+    // build.sh signs appcast.json's exact bytes with ML-DSA-65 and puts the
+    // signature in the same ZIP, as appcast.json.mldsa65, when it is handed
+    // the private key (scripts/mldsa). The key never comes near the repo.
+    // It is ADDED to the code signature checked above, never a replacement:
+    // a feed has to pass both. For now a feed with no signature still passes
+    // ("require later"): CryptoKit has ML-DSA only from macOS 26, and Search
+    // runs from 14, where this check is skipped.
+
+    nonisolated static let log = Logger(subsystem: "com.officecommun.search", category: "Updater")
+
+    /// The ML-DSA-65 public key that signs the feed: base64 of its raw
+    /// representation, as `scripts/mldsa-keygen` prints it. EMPTY UNTIL THAT
+    /// IS RUN ONCE: until then the check is skipped (and logged as `noKey`),
+    /// so nothing breaks before there is a key. build.sh and publish.sh read
+    /// this line to check what they sign against it.
+    nonisolated static let postQuantumKey = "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"
+    /// Signed with this context, so the signature means "Search's feed" and
+    /// nothing else signed by the same key.
+    nonisolated static let postQuantumContext = Data("com.officecommun.search.appcast".utf8)
+    nonisolated static let postQuantumFile = "appcast.json.mldsa65"
+
+    enum PostQuantum: Equatable {
+        /// Signed, and the signature holds up for the embedded key.
+        case valid
+        /// Signed, and it doesn't: the feed is refused.
+        case invalid
+        /// No signature beside the feed: passes, for now.
+        case unsigned
+        /// No key embedded yet: skipped.
+        case noKey
+        /// Before macOS 26, no ML-DSA in CryptoKit: skipped.
+        case unsupported
+
+        var passes: Bool { self != .invalid }
+    }
+
+    nonisolated static var postQuantumSupported: Bool {
+        if #available(macOS 26, *) { return true }
+        return false
+    }
+
+    /// The verdict on `feed` (the bytes of appcast.json) and the signature
+    /// file next to it, if any. A signature file that is there but isn't a
+    /// plain, small file counts as a bad signature, not as a missing one.
+    nonisolated static func postQuantum(
+        _ feed: Data, signatureBeside file: URL,
+        key: String = postQuantumKey, supported: Bool = postQuantumSupported
+    ) -> PostQuantum {
+        let path = file.deletingLastPathComponent().appendingPathComponent(postQuantumFile).path
+        // attributesOfItem doesn't follow a link: one there is there.
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: path) else {
+            return postQuantum(feed, signature: nil, key: key, supported: supported)
+        }
+        // Size from the listing first: nothing past 16 KB is read at all.
+        guard attributes[.type] as? FileAttributeType == .typeRegular,
+              let size = (attributes[.size] as? NSNumber)?.intValue, size <= 16 << 10,
+              let signature = FileManager.default.contents(atPath: path), signature.count <= 16 << 10
+        else { return key.isEmpty ? .noKey : (supported ? .invalid : .unsupported) }
+        return postQuantum(feed, signature: signature, key: key, supported: supported)
+    }
+
+    nonisolated static func postQuantum(
+        _ feed: Data, signature: Data?, key: String = postQuantumKey, supported: Bool = postQuantumSupported
+    ) -> PostQuantum {
+        guard !key.isEmpty else { return .noKey }
+        guard supported else { return .unsupported }
+        guard let signature else { return .unsigned }
+        guard #available(macOS 26, *) else { return .unsupported }
+        // A key that doesn't read is a feed that can't be checked: refused,
+        // like a bad signature (publish.sh checks against the same line).
+        guard let raw = Data(base64Encoded: key), let publicKey = try? MLDSA65.PublicKey(rawRepresentation: raw)
+        else { return .invalid }
+        return publicKey.isValidSignature(signature, for: feed, context: postQuantumContext) ? .valid : .invalid
     }
 
     /// An address from the feed: https, unless the feed itself was pointed
@@ -451,7 +606,7 @@ private enum Swap {
         var request = URLRequest(url: url)
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.timeoutInterval = 60
-        let (got, response) = try await URLSession.shared.download(for: request)
+        let (got, response) = try await ProxyNetwork.session.download(for: request)
         guard (response as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true else {
             throw Refused.download
         }
@@ -550,6 +705,9 @@ private enum Swap {
 
     /// The team that signed a bundle, as the system reads it — nil for an
     /// ad-hoc signature, or none.
+    /// This copy has no Team ID: built and signed here, not a release.
+    static var builtHere: Bool { teamID(of: target) == nil }
+
     private static func teamID(of bundle: URL) -> String? {
         var code: SecStaticCode?
         guard SecStaticCodeCreateWithPath(bundle as CFURL, [], &code) == errSecSuccess, let code else {
