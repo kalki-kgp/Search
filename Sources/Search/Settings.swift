@@ -795,7 +795,9 @@ struct SettingsPanel: View {
                 : Passkeys.access == .denied
                 ? "macOS was told no: System Settings › Privacy & Security › Passkeys"
                 : item.detail
-        case "shield": return shield.trouble ?? item.detail
+        // Brave's lists under it (ShieldLists.swift): when they were last
+        // updated and how many rules, or why they couldn't be.
+        case "shield": return shield.trouble ?? BraveLists.shared.trouble ?? BraveLists.shared.status ?? item.detail
         case "updates.version": return versionDetail
         case "arc.import": return arcHere ? item.detail : "Arc isn't on this Mac. Bring Things Over can read an export"
         default: return item.detail
