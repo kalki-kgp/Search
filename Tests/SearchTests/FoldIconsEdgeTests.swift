@@ -67,6 +67,18 @@ final class FoldIconsEdgeTests: XCTestCase {
         XCTAssertEqual(prefs.laidColumnWidth, icons, "the page stays where the icons leave it")
     }
 
+    /// Shut, the doors above the rows (back, forward, reload, permissions)
+    /// and at the foot don't open the column: opening moved them out from
+    /// under the pointer on its way to them. Window coordinates, y up.
+    func testOnlyTheRowsOpenTheIcons() {
+        let rows = NSRect(x: 0, y: 120, width: 52, height: 600)
+        XCTAssertTrue(Fold.onIconRows(NSPoint(x: 26, y: 400), rows: rows), "on a tab")
+        XCTAssertFalse(Fold.onIconRows(NSPoint(x: 26, y: 760), rows: rows), "on reload, above the rows")
+        XCTAssertFalse(Fold.onIconRows(NSPoint(x: 26, y: 60), rows: rows), "on the downloads, below them")
+        XCTAssertTrue(Fold.onIconRows(NSPoint(x: 26, y: 120), rows: rows), "the rows' own edge")
+        XCTAssertTrue(Fold.onIconRows(NSPoint(x: 26, y: 760), rows: nil), "not laid out yet: as before")
+    }
+
     func testCommandSWhileOpenGivesTheTitlesForGood() {
         let (prefs, browser) = set(foldsToIcons: true, staysPut: false)
         browser.toggleFold()

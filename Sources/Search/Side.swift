@@ -390,7 +390,10 @@ struct SideBar: View {
                         if stripUp {
                             foot
                         } else if !strip, !prefs.toolbar {
+                            // Centred on the column, as the tiles and the
+                            // permissions button under it are.
                             Helm(browser: browser, vertical: true)
+                                .frame(width: Metrics.iconColumn - 20)
                                 .padding(.bottom, 4)
                                 .transition(.opacity)
                             // What pages may use (CaptureCorner.swift), under the doors.
@@ -525,23 +528,23 @@ struct SideBar: View {
                 // The strip's buttons are up under the lights instead.
                 if !stripUp {
                     HStack(spacing: 0) {
+                        // Opened from the icons, the foot's doors go into a
+                        // row across, as the column with titles has them;
+                        // shut, one above the other. The pointer on them
+                        // doesn't open the column (Fold.onIconRows), so
+                        // they never move under it.
                         foot
-                            // Opened from the icons, the foot keeps their
-                            // column: its doors come and go without moving
-                            // across (idea 1604).
-                            .frame(width: titled ? Metrics.iconColumn : nil)
                             // As far as the rows' end moves (10 to footBox), so the
                             // two go up together, the doors just under the edge.
                             .modifier(Rise(y: doorsFoot ? 0 : SideBar.footBox - 10))
                             .animation(SideBar.footIn, value: doorsFoot)
-                            .frame(height: icons ? nil : doorsFoot ? SideBar.footBox : 0, alignment: .top)
+                            .frame(height: footStacked ? nil : doorsFoot ? SideBar.footBox : 0, alignment: .top)
                             // Room above for the space's name, which shows over
                             // the rows for a moment after a switch (SpaceDot).
                             .clipShape(FootClip(headroom: doorsFoot ? SideBar.nameRoom : 0))
                             .transaction(value: doorsFoot) { $0.animation = nil }
                             .allowsHitTesting(doorsFoot)
                             .accessibilityHidden(!doorsFoot)
-                        if titled { Spacer(minLength: 0) }
                     }
                 }
             }
@@ -2335,8 +2338,11 @@ struct SideBar: View {
     /// one above the other.
     private var footHeight: CGFloat {
         if !doorsFoot || stripUp { return 10 }
-        return icons ? stackedDoors : SideBar.footBox
+        return footStacked ? stackedDoors : SideBar.footBox
     }
+    /// The foot's doors one above the other: the icons shut. Opened, they
+    /// are in a row, as with titles.
+    private var footStacked: Bool { icons && !titled }
     /// Between what plays in another tab and the foot's doors.
     private static let playerGap: CGFloat = 4
     /// The agent's card at the column's foot (AgentStatus).
@@ -2404,10 +2410,10 @@ struct SideBar: View {
 
     /// One small door at the bottom: the settings.
     private var foot: some View {
-        SideFoot(browser: browser, prefs: prefs, gauge: browser.gauge, vertical: icons, live: doorsFoot, width: width)
+        SideFoot(browser: browser, prefs: prefs, gauge: browser.gauge, vertical: footStacked, live: doorsFoot, width: width)
             // One above the other, as tall as it is drawn: the pinned
             // extensions among them aren't counted (stackedDoors).
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { if icons { stackedFoot = $0 } }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { if footStacked { stackedFoot = $0 } }
     }
 
 }
