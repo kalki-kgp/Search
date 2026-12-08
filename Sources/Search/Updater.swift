@@ -134,6 +134,10 @@ final class Updater: ObservableObject {
     func checkIfDue(then say: @escaping (String) -> Void) {
         self.say = say
         Swap.sweep()
+        // A copy built and signed on this Mac, with no Team ID, can never
+        // take an update (Swap.install refuses it): no looks, no downloads,
+        // no notice of one it can't have. A test run still looks.
+        guard Store.testing || !Swap.builtHere else { return }
         // And again every hour for as long as the app is up — a browser that
         // is left open for a week would otherwise never look.
         if clock == nil {
@@ -701,6 +705,9 @@ private enum Swap {
 
     /// The team that signed a bundle, as the system reads it — nil for an
     /// ad-hoc signature, or none.
+    /// This copy has no Team ID: built and signed here, not a release.
+    static var builtHere: Bool { teamID(of: target) == nil }
+
     private static func teamID(of bundle: URL) -> String? {
         var code: SecStaticCode?
         guard SecStaticCodeCreateWithPath(bundle as CFURL, [], &code) == errSecSuccess, let code else {
