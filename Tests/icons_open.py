@@ -55,6 +55,7 @@ try:
     t.ok("start: the column icons only", r["on"] is True and r["columnWidth"] == 52, r["columnWidth"])
     t.ok("start: no titles drawn", r["opened"] is False and not r["titles"], r["titles"])
     shut = frames(r["tiles"])
+    t.ok("start: the window's buttons put away", r.get("lightsTucked") is True, r.get("lightsTucked"))
     t.ok("start: a tile for every tab", all(x in shut for x in pages), (pages, sorted(shut)))
 
     # Opened over the page: the titles come beside the tiles, and the
@@ -63,6 +64,9 @@ try:
     t.ok("opened: the titles are out", r["opened"] is True, r["opened"])
     t.ok("opened: the column has its full width", r["on"] is False and r["columnWidth"] == r["sideWidth"] and r["columnWidth"] >= 176, r)
     wide = frames(r["tiles"])
+    t.ok("opened: the window's buttons back", r.get("lightsTucked") is False, r.get("lightsTucked"))
+    t.ok("opened: the window's buttons in a row", len(r["lights"]) == 3 and len({y for _, y in r["lights"]}) == 1
+         and r["lights"][0][0] < r["lights"][1][0] < r["lights"][2][0], r["lights"])
     t.ok("opened: the same tiles", set(wide) == set(shut), sorted(wide))
     # Back, forward and reload go in a row beside the lights, and the rows
     # rise into the room their stack took: every tile the same across and
@@ -103,6 +107,7 @@ try:
     moved = [x for x in shut if back.get(x) != shut[x]]
     t.ok("closed: every tile in the same place again", not moved,
          [(x, shut[x], back.get(x)) for x in moved])
+    t.ok("closed: the window's buttons put away again", r.get("lightsTucked") is True, r.get("lightsTucked"))
     t.ok("closed: no titles left", not r["titles"] and not r["pinTitles"], (r["titles"], r["pinTitles"]))
 finally:
     sv.finish()

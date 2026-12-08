@@ -26,6 +26,9 @@ final class Lights: NSObject {
     /// handed to `centreX`, so that a window closed for good is freed.
     /// `vertical`: the three one above the other, for a column too narrow
     /// to hold them side by side (the column of icons, Metrics.iconColumn).
+    /// `tucked`: the three put away, title bar and all, so they take no
+    /// clicks either: the column of icons shut, which shows them again in
+    /// a row as it opens. Never in full screen, where they are macOS's.
     /// `drop`: how far the stacked three are carried down below where they
     /// stand, by the folded column coming out as a card a gap in from the
     /// window's top (see Fold.lightsInset); the band is made that much
@@ -34,6 +37,7 @@ final class Lights: NSObject {
     /// every frame of the slide, so the title bar isn't resized as it goes.
     static func keep(_ window: NSWindow, centreX: @escaping (NSWindow) -> CGFloat,
                      vertical: @escaping (NSWindow) -> Bool = { _ in false },
+                     tucked: @escaping (NSWindow) -> Bool = { _ in false },
                      drop: @escaping (NSWindow) -> CGFloat = { _ in 0 }, moved: @escaping () -> Void) {
         // A freed window's entry goes, and with it the one a new window at
         // the same address would otherwise be taken for.
@@ -45,12 +49,13 @@ final class Lights: NSObject {
         if let lights = kept[ObjectIdentifier(window)] {
             lights.centreX = centreX
             lights.vertical = vertical
+            lights.tucked = tucked
             lights.drop = drop
             lights.moved = moved
             lights.place()
             return
         }
-        kept[ObjectIdentifier(window)] = Lights(window, centreX: centreX, vertical: vertical, drop: drop, moved: moved)
+        kept[ObjectIdentifier(window)] = Lights(window, centreX: centreX, vertical: vertical, tucked: tucked, drop: drop, moved: moved)
     }
 
     static func refresh(_ window: NSWindow?) {
@@ -69,6 +74,7 @@ final class Lights: NSObject {
     private var moved: () -> Void
     private var centreX: (NSWindow) -> CGFloat
     private var vertical: (NSWindow) -> Bool
+    private var tucked: (NSWindow) -> Bool
     private var drop: (NSWindow) -> CGFloat
     private var placing = false
     /// A move heard while placing, to be looked at once the pass is over.
@@ -91,11 +97,12 @@ final class Lights: NSObject {
     private let spacing: CGFloat
 
     private init(_ window: NSWindow, centreX: @escaping (NSWindow) -> CGFloat,
-                 vertical: @escaping (NSWindow) -> Bool, drop: @escaping (NSWindow) -> CGFloat,
-                 moved: @escaping () -> Void) {
+                 vertical: @escaping (NSWindow) -> Bool, tucked: @escaping (NSWindow) -> Bool,
+                 drop: @escaping (NSWindow) -> CGFloat, moved: @escaping () -> Void) {
         self.window = window
         self.centreX = centreX
         self.vertical = vertical
+        self.tucked = tucked
         self.drop = drop
         self.moved = moved
         let row = [NSWindow.ButtonType.closeButton, .miniaturizeButton].compactMap { window.standardWindowButton($0) }
@@ -110,6 +117,9 @@ final class Lights: NSObject {
         ] {
             centre.addObserver(self, selector: #selector(place), name: name, object: window)
         }
+        // Full screen takes the title bar to a window of its own, which
+        // macOS shows and hides: given back before it goes.
+        centre.addObserver(self, selector: #selector(untuck), name: NSWindow.willEnterFullScreenNotification, object: window)
         // The title bar's own views moving is the surest sign AppKit has just
         // laid them out again.
         let buttons = self.buttons
@@ -131,6 +141,7 @@ final class Lights: NSObject {
         guard !placing, let window, !window.styleMask.contains(.fullScreen) else { return false }
         let buttons = self.buttons
         guard buttons.count == 3, let bar = buttons[0].superview, let container = bar.superview else { return false }
+        if container.isHidden != tucked(window) { return true }
         if container.frame.height != band(window) || container.frame.maxY != window.frame.height { return true }
         for (index, button) in buttons.enumerated() where button.frame.origin != origin(of: button, at: index, in: bar, window) {
             return true
@@ -160,6 +171,10 @@ final class Lights: NSObject {
     /// The close button's centre from the top, with the three stacked.
     static let stackTop: CGFloat = 22
 
+    @objc private func untuck() {
+        buttons.first?.superview?.superview?.isHidden = false
+    }
+
     @objc private func place() {
         if !placing { retries = 0 }
         placeOnce()
@@ -172,6 +187,8 @@ final class Lights: NSObject {
         guard let window, !window.styleMask.contains(.fullScreen) else { return }
         let buttons = self.buttons
         guard buttons.count == 3, let bar = buttons[0].superview, let container = bar.superview else { return }
+        let away = tucked(window)
+        if container.isHidden != away { container.isHidden = away }
         placing = true
         heard = false
         defer {

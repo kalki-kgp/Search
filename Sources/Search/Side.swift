@@ -148,9 +148,17 @@ struct SideBar: View {
     }
     /// The stacked foot's height as drawn, with icons only (foot).
     @State private var stackedFoot: CGFloat = 0
-    /// With icons only, the band the stacked lights take: gone in full
-    /// screen, with them, unless Search draws them there (idea 1679).
-    private var lightsBand: CGFloat { browser.lightsAway ? 8 : Metrics.iconLights }
+    /// The icons shut (not the strip): the window's buttons are put away
+    /// (Lights, tucked) and come back in a row with the titles.
+    private var lightsTucked: Bool { icons && !strip && !titled }
+    /// With icons only, the band at the top: opened, a row as tall as the
+    /// strip with the lights and the three doors in it; shut, a margin
+    /// over the doors; the strip, the stacked lights' band, gone in full
+    /// screen with them unless Search draws them there (idea 1679).
+    private var lightsBand: CGFloat {
+        titled && !strip ? Metrics.strip
+            : browser.lightsAway || lightsTucked ? 8 : Metrics.iconLights
+    }
     /// What sits above the pins: the lights' band, and with icons only the
     /// three doors under it.
     private var top: CGFloat {
@@ -314,7 +322,7 @@ struct SideBar: View {
             if icons {
                 DragStrip(menu: columnMenu)
                     .frame(height: lightsBand)
-                    .overlay { if browser.ownLights { FullScreenLights(vertical: true) } }
+                    .overlay { if browser.ownLights, !lightsTucked { FullScreenLights(vertical: strip) } }
             } else {
                 HStack(spacing: 0) {
                     DragStrip(menu: columnMenu)
@@ -336,29 +344,28 @@ struct SideBar: View {
                 // bar, moved beside the lights since there's no far end of a
                 // row to put them at in this mode.
                 if icons {
-                    // The lights stacked in their band (Lights, vertical),
-                    // the three doors one above the other under them.
-                    Color.clear.frame(height: lightsBand)
-                        // Opened over the page from the icons, the doors
-                        // go in a row beside the stacked lights, level with
-                        // the first, and the rows rise into the room the
-                        // stack left: the width is there, and the stack
-                        // left a band of nothing beside it.
-                        .overlay(alignment: .topLeading) {
-                            if titled, !strip, !prefs.toolbar {
-                                Helm(browser: browser)
-                                    .padding(.leading, Metrics.iconColumn)
-                                    .frame(height: 28)
-                                    .padding(.top, Lights.stackTop - 14)
-                                    .transition(.opacity)
-                            }
+                    if titled, !strip {
+                        // Opened over the page from the icons: the lights
+                        // back in a row, the three doors right of them, as
+                        // the column has them with titles.
+                        HStack(spacing: 0) {
+                            Color.clear.frame(width: browser.lightsAway ? 0 : Metrics.sideLights)
+                            if !prefs.toolbar { Helm(browser: browser).transition(.opacity) }
+                            Spacer(minLength: 0)
                         }
-                    if stripUp {
-                        foot
-                    } else if !strip, !prefs.toolbar, !titled {
-                        Helm(browser: browser, vertical: true)
-                            .padding(.bottom, 8)
-                            .transition(.opacity)
+                        .frame(height: lightsBand)
+                    } else {
+                        // Shut, no lights (put away, Lights, tucked) and the
+                        // three doors one above the other; the strip keeps
+                        // its lights stacked in their band.
+                        Color.clear.frame(height: lightsBand)
+                        if stripUp {
+                            foot
+                        } else if !strip, !prefs.toolbar {
+                            Helm(browser: browser, vertical: true)
+                                .padding(.bottom, 8)
+                                .transition(.opacity)
+                        }
                     }
                 } else {
                     HStack(spacing: 0) {
@@ -531,6 +538,9 @@ struct SideBar: View {
             // Into icons only or out of it, the doors are simply where they go.
             drawnUp = nil
         }
+        // The window's buttons put away with the icons shut, back in a row
+        // as they open (Lights, tucked).
+        .onChange(of: prefs.iconColumn, initial: true) { _, _ in Lights.refresh(browser.window) }
         .environment(\.greys, greys)
         .frame(width: width)
         .frame(maxHeight: .infinity)

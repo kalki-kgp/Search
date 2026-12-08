@@ -482,6 +482,7 @@ def tool_list_tabs(args):
                 "title": t.get("title", ""),
                 "loading": bool(t.get("loading")),
                 "bench": bool(t.get("bench")),
+                "profile": t.get("profile", ""),
             }
             for t in tabs
         ]

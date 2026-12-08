@@ -157,6 +157,9 @@
                                        the last closed one back (⇧⌘T), the Nth moved, the Nth as if in
                                        front, a link as another app hands it over; --window N before
                                        any command aims it at the Nth window
+    ./bench --profile NAME COMMAND …   aim any command at that profile's window (Personal, Stashit…): what
+                                       it opens lands in that profile, with its own sign-ins and history
+    ./bench tabs all                   every window's tabs, of every profile, each marked <Profile>
     ./bench towindow ID N|new|drop X Y test run: a tab to the Nth window, a new one (Move to Window), or let
                                        go at screen point X Y as a drag out of the row
     ./bench news PATH [notes] | on     test run: the card after an update, or every version's notes, to a
@@ -298,7 +301,9 @@ def render(verb, answer):
             mark = "⚗" if tab.get("bench") else "◆" if tab.get("driven") else ("●" if tab.get("active") else " ")
             state = " …" if tab.get("loading") else (" z" if tab.get("asleep") else "")
             group = f"  [{clean(tab['group'])}]" if tab.get("group") else ""
-            rows.append(f"{mark} {tab['id']}  {clean(tab.get('title')) or '—'}  {clean(tab.get('url'))}{state}{group}")
+            # Whose: shown once there is more than one profile among them.
+            whose = f"  <{clean(tab['profile'])}>" if len({t.get("profile") for t in answer.get("tabs", [])}) > 1 else ""
+            rows.append(f"{mark} {tab['id']}  {clean(tab.get('title')) or '—'}  {clean(tab.get('url'))}{state}{group}{whose}")
         return "\n".join(rows), "", 0
     return json.dumps(answer, ensure_ascii=False, indent=2), "", 0
 
@@ -316,6 +321,14 @@ def main(argv):
         if at + 1 >= len(argv): sys.exit("usage: bench --window N COMMAND …")
         window = int(argv[at + 1])
         argv = argv[:at] + argv[at + 2:]
+    # --profile NAME before the command: that profile's window (import has
+    # a --profile of its own, after its browser).
+    profile = None
+    if "--profile" in argv and (argv.index("--profile") == 0 or argv[0] != "import"):
+        at = argv.index("--profile")
+        if at + 1 >= len(argv): sys.exit("usage: bench --profile NAME COMMAND …")
+        profile = argv[at + 1]
+        argv = argv[:at] + argv[at + 2:]
     yes = "--yes" in argv
     argv = [a for a in argv if a not in ("--test", "--yes")]
     if not argv or argv[0] in ("-h", "--help", "help"):
@@ -324,6 +337,8 @@ def main(argv):
     verb, args = argv[0], argv[1:]
     request = {"do": verb}
     if window is not None: request["window"] = window
+    if profile is not None: request["profile"] = profile
+    if verb == "tabs" and args == ["all"]: request["all"] = True
     if verb == "open":
         if len(args) not in (1, 2) or args[1:] not in ([], ["private"]): sys.exit("usage: bench open URL [private]")
         request["url"] = args[0]

@@ -8478,7 +8478,11 @@ final class Browser: NSObject, ObservableObject {
         // Every tab of the private window is private, a script's too.
         let shy = shy || privateWindow
         let url = Browser.page(url)
-        let tab = Tab(shy: shy, bench: true, configuration: shy ? nil : Browser.extensionConfiguration(for: url))
+        // Signed in as the window's space, and so its profile, as a tab
+        // you open is: with none given it was Personal's store whichever
+        // window it went into.
+        let tab = Tab(shy: shy, bench: true,
+                      configuration: shy ? nil : Browser.extensionConfiguration(for: url) ?? Web.configuration(space: spaceID))
         tab.agent = agent
         prepare(tab)
         tabs.append(tab)

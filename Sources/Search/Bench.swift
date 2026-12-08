@@ -390,8 +390,20 @@ final class Bench {
         // --window N: the Nth window's browser, oldest first; the first
         // window's otherwise.
         let picked = (request["window"] as? Int).flatMap { n in Browsers.all.indices.contains(n - 1) ? Browsers.all[n - 1] : nil }
+        // --profile NAME: that profile's window, the one in front if it has
+        // several. None opened for it: a window would show on the screen.
+        var chosen: Browser?
+        if let name = request["profile"] as? String, (request["do"] as? String) != "import" {
+            let theirs = Browsers.all.filter { Profiles.shared.profile($0.profileID).name.localizedCaseInsensitiveCompare(name) == .orderedSame }
+            guard !theirs.isEmpty else {
+                let names = Profiles.shared.list.map(\.name)
+                answer(["error": "no window of a profile named \(name) is open (profiles: \(names.joined(separator: ", ")))"])
+                return
+            }
+            chosen = theirs.first { $0 === Browsers.front } ?? theirs.first
+        }
         let live = browser.flatMap { b in Browsers.all.contains { $0 === b } ? b : nil }
-        guard let browser = picked ?? live ?? Browsers.primary else {
+        guard let browser = picked ?? chosen ?? live ?? Browsers.primary else {
             answer(["error": "no browser"])
             return
         }
@@ -454,6 +466,11 @@ final class Bench {
             // A private tab is nobody's business but yours: a test run has none
             // of yours, so there every tab is listed.
             // Tabs given to the agent in other windows are listed too.
+            // "all": every window's, of every profile, each saying whose it is.
+            if request["all"] as? Bool == true {
+                answer(["tabs": Browsers.all.flatMap { $0.tabs.filter { Store.testing || !$0.shy } }.map(describe)])
+                return
+            }
             let given = Browsers.all.filter { $0 !== browser }.flatMap(\.tabs).filter(\.agentDrives)
             answer(["tabs": (browser.tabs.filter { Store.testing || !$0.shy } + given).map(describe)])
 
@@ -4576,7 +4593,9 @@ final class Bench {
                 }
                 // "path": a picture of the column as drawn, for a look at it.
                 var saved = ""
-                if let path = request["path"] as? String, let view = (browser.window ?? Links.window)?.contentView {
+                // The window's frame view, so the title bar's buttons are in it too.
+                if let path = request["path"] as? String, let content = (browser.window ?? Links.window)?.contentView,
+                   let view = Optional(content.superview ?? content) {
                     let strip = NSRect(x: 0, y: 0, width: min(view.bounds.width, browser.prefs.columnWidth + 20), height: view.bounds.height)
                     if let picture = view.bitmapImageRepForCachingDisplay(in: strip) {
                         view.cacheDisplay(in: strip, to: picture)
@@ -4591,6 +4610,8 @@ final class Bench {
                     "tiles": tiles,
                     "titles": titled(IconTitles.frames), "pinTitles": titled(IconTitles.pins),
                     "lights": (browser.window ?? Links.window).map(Bench.lights(of:)) ?? [],
+                    // Put away with the icons shut (Lights, tucked).
+                    "lightsTucked": (browser.window ?? Links.window)?.standardWindowButton(.closeButton)?.superview?.superview?.isHidden ?? false,
                 ])
             }
 
@@ -8309,9 +8330,21 @@ final class Bench {
         ["error": "no tab “\(request["id"] as? String ?? "")” — see tabs"]
     }
 
+    /// The window holding a tab, whichever profile's it is.
+    static func owner(of tab: Tab) -> Browser? {
+        Browsers.all.first { $0.tabs.contains { $0 === tab } }
+    }
+
     private func describe(_ tab: Tab) -> [String: Any] {
-        [
+        let owner = Bench.owner(of: tab)
+        // Its own window's groups and front tab, not the one aimed at.
+        let browser = owner ?? self.browser
+        return [
             "id": Bench.short(tab),
+            // Whose it is: the profile (its own sign-ins, history and
+            // bookmarks) and the window, oldest first as --window counts.
+            "profile": owner.map { Profiles.shared.profile($0.profileID).name } ?? "",
+            "window": owner.flatMap { b in Browsers.all.firstIndex { $0 === b } }.map { $0 + 1 } ?? 0,
             "url": tab.address?.absoluteString ?? "",
             "page": tab.pageAddress?.absoluteString ?? "",
             "internal": tab.page?.url.absoluteString ?? "",

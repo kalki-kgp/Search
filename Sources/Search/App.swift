@@ -1775,7 +1775,9 @@ struct ContentView: View {
             browser.prefs.sidebar && browser.prefs.sidePosition == .right
                 ? window.frame.width - (edges.side ?? browser.prefs.columnWidth) + Lights.centre.x
                 : Lights.centre.x
-        }, vertical: { _ in browser.prefs.iconColumn }, drop: { _ in
+        }, vertical: { _ in browser.prefs.narrowStrip }, tucked: { _ in
+            browser.prefs.iconColumn && !browser.prefs.narrowStrip
+        }, drop: { _ in
             browser.columnFloats ? Metrics.cardGap : 0
         }) { measureLights() }
         DispatchQueue.main.async { measureLights() }
