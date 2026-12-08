@@ -205,11 +205,6 @@ enum Vault {
         one.unicodeScalars.elementsEqual(other.unicodeScalars)
     }
 
-    /// A login listed without its password (see `logins(matching:secrets:)`), read now.
-    static func secret(of login: Login) -> String? {
-        login.password.isEmpty ? secret(host: login.host, user: login.user) : login.password
-    }
-
     /// What an item's attributes say beyond its name: when it was last used,
     /// and whether it was kept from a page sent in the clear.
     private static func noted(_ row: [String: Any]) -> (used: Date?, clear: Bool) {

@@ -4699,7 +4699,7 @@ final class PageView: WKWebView {
             super.rightMouseUp(with: event)
             return
         }
-        if axis == .across { release() } else { settle(nil) }
+        if axis == .across { release(modifiers: event.modifierFlags) } else { settle(nil) }
     }
 
     /// The page has said whether the swipe would scroll something.

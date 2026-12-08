@@ -1749,13 +1749,6 @@ final class Browser: NSObject, ObservableObject {
         guard curtain.host(of: tab.pageAddress) == list.host,
               (tab.pageAddress?.scheme?.lowercased() == "http") == list.clear
         else { return }
-        // The list held names only; the password is read now, for this one.
-        guard let password = Vault.secret(of: login) else {
-            announce("The keychain refused it")
-            return
-        }
-        var picked = login
-        picked.password = password
         pickedInto = tab.id
         // A first step: the name alone, the password waits for its page.
         if list.nameOnly {
@@ -1792,7 +1785,7 @@ final class Browser: NSObject, ObservableObject {
         tab.fill(user: login.user, password: login.password, onlyOn: tab.pageAddress) { [weak self] worked in
             if !worked { self?.announce("Couldn't find the sign-in fields anymore") }
         }
-        Vault.touch(picked)
+        Vault.touch(login)
     }
 
     /// One of the passkeys in the list: the Mac's sheet for it, and the
