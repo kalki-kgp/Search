@@ -8231,6 +8231,16 @@ final class Bench {
         }
     }
 
+    /// A test run acts on any tab — unless `strict on` asked it to hold to
+    /// what the installed browser allows, to test that rule itself.
+    private var strict = false
+    private var lenient: Bool { Store.testing && !strict }
+
+    /// The window a tab is in: a tab given to the bench may be in any.
+    private func owner(of tab: Tab, or browser: Browser) -> Browser {
+        Browsers.all.first { $0.tabs.contains { $0.id == tab.id } } ?? browser
+    }
+
     /// The tab a request names, among the ones the bench opened itself. The
     /// bench is how this browser is driven while somebody is using it, and
     /// reading, clicking or sleeping in one of their tabs is not part of
