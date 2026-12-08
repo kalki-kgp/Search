@@ -875,22 +875,21 @@ final class Tab: ObservableObject, Identifiable, HandsKeysBack {
         CGFloat(Store.settings.object(forKey: "pageZoom") as? Double ?? 1)
     }
 
-    /// Remembered for the site, not for the tab: setting a paper's type to
-    /// 125% once should be the last time you think about it. A site at the
-    /// size every site starts at keeps nothing, and follows that size.
+    /// The size this tab was zoomed to, kept for the tab, not for its
+    /// site: two tabs of the same site, one zoomed, stay as they are, and
+    /// the zoomed one keeps its size as it goes from page to page and
+    /// across a relaunch (Session.Entry.zoom). Nil follows Settings ›
+    /// General › Page zoom, as a new tab does.
+    var ownZoom: CGFloat?
+
     func rememberZoom() {
-        guard let host = address?.host(), !shy else { return }
-        if abs(zoom - Tab.defaultZoom) < 0.01 {
-            Store.settings.removeObject(forKey: "zoom." + host)
-        } else {
-            Store.settings.set(Double(zoom), forKey: "zoom." + host)
-        }
+        guard !shy else { return }
+        ownZoom = abs(zoom - Tab.defaultZoom) < 0.01 ? nil : zoom
     }
 
     func applyRememberedZoom() {
-        guard let host = address?.host() else { return }
-        let kept = (Store.settings.object(forKey: "zoom." + host) as? Double).map { CGFloat($0) }
-            ?? Tab.defaultZoom
+        guard address?.host() != nil else { return }
+        let kept = ownZoom ?? Tab.defaultZoom
         guard abs(kept - web.pageZoom) > 0.004 else { return }
         web.pageZoom = kept
         zoom = kept

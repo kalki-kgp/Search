@@ -45,8 +45,11 @@ enum Session {
         /// look for a folded folder's peek to go by (see FolderPeek). Nil,
         /// and so not written, for every other tab and in older sessions.
         var unseen: Bool? = nil
+        /// The tab's own zoom (Tab.ownZoom). Nil, and so not written, for a
+        /// tab at the size in Settings and in older sessions.
+        var zoom: Double? = nil
 
-        enum CodingKeys: String, CodingKey { case url, title, pin, name, home, groupID, pinID, touched, letGo, listed, muted, twinID, lifted, unseen }
+        enum CodingKeys: String, CodingKey { case url, title, pin, name, home, groupID, pinID, touched, letGo, listed, muted, twinID, lifted, unseen, zoom }
     }
 
     struct Shape: Codable {
@@ -162,7 +165,7 @@ enum Session {
 // key it isn't asked for. In extensions, so the memberwise initialisers stay.
 
 extension Session.Entry {
-    private enum Keys: String, CodingKey { case url, title, pin, name, home, groupID, pinID, touched, letGo, listed, muted, twinID, lifted, unseen }
+    private enum Keys: String, CodingKey { case url, title, pin, name, home, groupID, pinID, touched, letGo, listed, muted, twinID, lifted, unseen, zoom }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
@@ -180,6 +183,7 @@ extension Session.Entry {
         twinID = try? c.decodeIfPresent(UUID.self, forKey: .twinID)
         lifted = try? c.decodeIfPresent(UUID.self, forKey: .lifted)
         unseen = try? c.decodeIfPresent(Bool.self, forKey: .unseen)
+        zoom = try? c.decodeIfPresent(Double.self, forKey: .zoom)
     }
 }
 
