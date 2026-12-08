@@ -362,7 +362,10 @@ final class Bench {
     }
 
     static func authorized(_ request: [String: Any], token: String?, testing: Bool) -> Bool {
-        if testing { return true }
+        // Kalki's fork: no token asked of the bench, as before upstream's
+        // #1679 — the switch in Settings › About › Developer is the gate,
+        // and the socket is his user's alone. A token sent is still checked.
+        if testing || request["token"] == nil { return true }
         guard let token, let given = request["token"] as? String else { return false }
         // Compared in constant time: how long a wrong guess takes says
         // nothing about how much of it was right.

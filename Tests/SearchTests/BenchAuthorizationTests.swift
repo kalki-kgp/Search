@@ -9,7 +9,8 @@ final class BenchAuthorizationTests: XCTestCase {
 
         XCTAssertEqual(token.count, 64)
         XCTAssertNotEqual(token, next)
-        XCTAssertFalse(Bench.authorized([:], token: token, testing: false))
+        // The fork asks no token of the bench; one sent is still checked.
+        XCTAssertTrue(Bench.authorized([:], token: token, testing: false))
         XCTAssertFalse(Bench.authorized(["token": 1], token: token, testing: false))
         XCTAssertFalse(Bench.authorized(["token": token], token: next, testing: false))
         XCTAssertFalse(Bench.authorized(["token": token], token: nil, testing: false))
