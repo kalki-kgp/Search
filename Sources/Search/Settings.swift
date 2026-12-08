@@ -1268,6 +1268,7 @@ struct SettingsPanel: View {
         case "passwords.fill": Switch(on: $prefs.fillsPasswords)
         case "passwords.fill.prove": Switch(on: $prefs.asksBeforeFilling)
         case "passkeys": Switch(on: $prefs.passkeys)
+        case "speed": Switch(on: $prefs.speed)
         case "passwords.apple": Switch(on: $prefs.applePasswords)
         case "passwords.apple.keep": Switch(on: $prefs.appleStaysConnected)
         // Turned on, macOS is asked whether Search may read Contacts; a no,

@@ -1614,6 +1614,12 @@ final class Preferences: ObservableObject {
         didSet { store.set(waitsForPlay, forKey: Preferences.waitsKey) }
     }
     nonisolated static let waitsKey = "media.click"
+
+    /// Video Speed Controller's controls on videos (Speed.swift); for pages
+    /// loaded from then on.
+    @Published var speed: Bool {
+        didSet { store.set(speed, forKey: "speed") }
+    }
     /// Every site plays its videos with sound, as Safari's Allow All
     /// Auto-Play has it; waitsForPlay wins. Off unless asked for. The two
     /// are Settings › Auto-play (see Preferences.autoplay).
@@ -2257,6 +2263,7 @@ final class Preferences: ObservableObject {
         escapeTwice = store.bool(forKey: "fullscreen.escapeTwice")
         keepsWindow = store.bool(forKey: "fullscreen.keepsWindow")
         waitsForPlay = store.bool(forKey: Preferences.waitsKey)
+        speed = store.object(forKey: "speed") as? Bool ?? true
         playsSound = store.bool(forKey: Preferences.soundKey)
         translateTarget = store.string(forKey: "translate.target") ?? ""
         translateAlways = Set(store.stringArray(forKey: PageTranslator.alwaysKey) ?? [])

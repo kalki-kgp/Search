@@ -220,6 +220,8 @@ CARGO="$(command -v cargo || echo "$HOME/.cargo/bin/cargo")"
 "$CARGO" build --release --quiet --manifest-path Shield/compiler/Cargo.toml
 cp Shield/compiler/target/release/shield-compiler "$APP/Contents/MacOS/shield-compiler"
 cp Shield/resources.json Shield/procedural.js Shield/generic.js "$APP/Contents/Resources/"
+# Video Speed Controller's page script, built in (Speed/README.md).
+cp Speed/speed.js Speed/speed.css "$APP/Contents/Resources/"
 # The page as ./bench's see, read and seek read it (Bench.swift).
 cp Outline/outline.js "$APP/Contents/Resources/"
 

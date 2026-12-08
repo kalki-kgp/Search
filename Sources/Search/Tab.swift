@@ -31,7 +31,7 @@ enum Web {
         for name in [ScrollRelay.name, VeilRelay.name, FormRelay.name, ImageRelay.name, MediaKeys.name,
                      StoreRelay.name, PasskeyRelay.name, MiddleRelay.name, IconRelay.name, PopupGestureRelay.name, DuskRelay.name,
                      TranslateRelay.name, PageDrafts.name, MeetPiPRelay.name, SelectionRelay.name, YouTubeAmbient.name,
-                     CardRelay.name, ShieldRelay.name, ImageTranslateRelay.name] {
+                     CardRelay.name, ShieldRelay.name, ImageTranslateRelay.name, Speed.name] {
             controller.removeScriptMessageHandler(forName: name, contentWorld: world)
             controller.removeScriptMessageHandler(forName: name, contentWorld: .page)
         }
@@ -1096,6 +1096,7 @@ final class Tab: ObservableObject, Identifiable, HandsKeysBack {
     var translateLanguages: Set<String> = []
     var translateOnWake: (url: URL, to: String)?
     private let translateRelay = TranslateRelay()
+    private let speed = Speed.Relay()
     private let passkeyRelay = PasskeyRelay()
     private let hovered = HoveredLink()
     private let imageTranslate = ImageTranslateRelay()
@@ -1550,6 +1551,9 @@ final class Tab: ObservableObject, Identifiable, HandsKeysBack {
         controller.add(translateRelay, contentWorld: Web.world, name: TranslateRelay.name)
         imageTranslate.tab = self
         controller.add(imageTranslate, contentWorld: Web.world, name: ImageTranslateRelay.name)
+        // The speed controls patch the page's own play(), so they live in
+        // the page's world and are heard from there (Speed.swift).
+        controller.add(speed, contentWorld: .page, name: Speed.name)
         controller.addScriptMessageHandler(ShieldRelay.shared, contentWorld: Web.world, name: ShieldRelay.name)
         meetPiP.tab = self
         controller.add(meetPiP, contentWorld: Web.world, name: MeetPiPRelay.name)
@@ -1715,6 +1719,11 @@ final class Tab: ObservableObject, Identifiable, HandsKeysBack {
             scripts.append(WKUserScript(source: benchEarly, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page))
         }
         add(PopupGestureRelay.script, .atDocumentStart, mainFrameOnly: false, in: Web.world)
+        // Every frame: videos are embedded more often than not (Speed.swift).
+        if Speed.on { add(Speed.watch, .atDocumentStart, mainFrameOnly: false, in: .page) }
+        // Only while videos wait for a click; every frame, for embedded
+        // players (ClickPlay, Speed.swift).
+        if ClickPlay.on { add(ClickPlay.script, .atDocumentStart, mainFrameOnly: false, in: Web.world) }
         add(ScrollRelay.script, .atDocumentEnd, mainFrameOnly: true, in: Web.world)
         // At the start, so its pageshow runs ahead of the page's own
         // (see KeptScroll.swift).
