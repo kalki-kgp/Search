@@ -150,7 +150,11 @@ final class FullScreenReveal: NSObject {
         guard let window, let browser else { return }
         let full = window.styleMask.contains(.fullScreen)
         var inset: CGFloat = 0
-        if full, let content = window.contentView, let bar = container, let barWindow = bar.window {
+        // With the menu bar over the page nothing moves for it (revealPush
+        // is nought), and each change of the inset still sent the browser's
+        // change and laid the whole window out again, every frame of the
+        // slide: the inset is left at nought instead.
+        if full, !browser.prefs.menuBarOverPage, let content = window.contentView, let bar = container, let barWindow = bar.window {
             if barWindow !== window { follow(barWindow) }
             let contentTop = window.convertToScreen(content.convert(content.bounds, to: nil)).maxY
             let barBottom = barWindow.convertToScreen(bar.convert(bar.bounds, to: nil)).minY
