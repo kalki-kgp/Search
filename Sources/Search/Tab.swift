@@ -31,7 +31,7 @@ enum Web {
         for name in [ScrollRelay.name, VeilRelay.name, FormRelay.name, ImageRelay.name, MediaKeys.name,
                      StoreRelay.name, PasskeyRelay.name, MiddleRelay.name, IconRelay.name, PopupGestureRelay.name, DuskRelay.name,
                      TranslateRelay.name, PageDrafts.name, MeetPiPRelay.name, SelectionRelay.name, YouTubeAmbient.name,
-                     CardRelay.name, ShieldRelay.name, ImageTranslateRelay.name, Speed.name] {
+                     CardRelay.name, ShieldRelay.name, ImageTranslateRelay.name, Speed.name, CaptureRelay.name] {
             controller.removeScriptMessageHandler(forName: name, contentWorld: world)
             controller.removeScriptMessageHandler(forName: name, contentWorld: .page)
         }
@@ -741,8 +741,29 @@ final class Tab: ObservableObject, Identifiable, HandsKeysBack {
     /// The camera and the microphone the page holds, each live, paused or
     /// not in use: what the tab's marks show (CaptureSign), kept current by
     /// `callWatch` with `onCall`.
-    @Published private(set) var capture = Capture()
+    @Published private(set) var capture = Capture() { didSet { if capture != oldValue { onCapture?(self) } } }
     private var callWatch: CallWatch?
+
+    /// The names the page's frames gave what they hold, and the screen and
+    /// location, which WebKit doesn't report (CaptureCorner.swift).
+    @Published private(set) var devices: [Device] = []
+    private var framesDevices: [String: [Device]] = [:]
+    /// Told when the camera, microphone, screen or location change here.
+    var onCapture: ((Tab) -> Void)?
+
+    func heard(_ found: [Device], from frame: String) {
+        framesDevices[frame] = found.isEmpty ? nil : found
+        devices = framesDevices.keys.sorted().flatMap { framesDevices[$0] ?? [] }
+        onCapture?(self)
+    }
+
+    /// A new document: the frames that named things are gone with the old one.
+    func forgetDevices() {
+        guard !framesDevices.isEmpty else { return }
+        framesDevices = [:]
+        devices = []
+        onCapture?(self)
+    }
 
     struct Capture: Equatable {
         var camera: WKMediaCaptureState = .none
@@ -1106,6 +1127,7 @@ final class Tab: ObservableObject, Identifiable, HandsKeysBack {
     private let passkeyRelay = PasskeyRelay()
     private let hovered = HoveredLink()
     private let imageTranslate = ImageTranslateRelay()
+    private let captureRelay = CaptureRelay()
     private let ears = AudioWatch()
     /// Its hidden page's timers kept at full pace while it plays (fullPace).
     private(set) var pacing = false
@@ -1560,6 +1582,10 @@ final class Tab: ObservableObject, Identifiable, HandsKeysBack {
         // The speed controls patch the page's own play(), so they live in
         // the page's world and are heard from there (Speed.swift).
         controller.add(speed, contentWorld: .page, name: Speed.name)
+        // The camera corner names what each frame holds: heard from the
+        // page's world, where getUserMedia is (CaptureCorner.swift).
+        captureRelay.tab = self
+        controller.add(captureRelay, contentWorld: .page, name: CaptureRelay.name)
         controller.addScriptMessageHandler(ShieldRelay.shared, contentWorld: Web.world, name: ShieldRelay.name)
         meetPiP.tab = self
         controller.add(meetPiP, contentWorld: Web.world, name: MeetPiPRelay.name)
@@ -1731,6 +1757,7 @@ final class Tab: ObservableObject, Identifiable, HandsKeysBack {
         if let volume { add(TabMedia.volume(volume), .atDocumentStart, mainFrameOnly: false, in: .page) }
         // Every frame: videos are embedded more often than not (Speed.swift).
         if Speed.on { add(Speed.watch, .atDocumentStart, mainFrameOnly: false, in: .page) }
+        add(CaptureRelay.watch, .atDocumentStart, mainFrameOnly: false, in: .page)
         // Only while videos wait for a click; every frame, for embedded
         // players (ClickPlay, Speed.swift).
         if ClickPlay.on { add(ClickPlay.script, .atDocumentStart, mainFrameOnly: false, in: Web.world) }
@@ -3046,6 +3073,10 @@ final class Tab: ObservableObject, Identifiable, HandsKeysBack {
         guard noisy, let built else { return }
         stilled = true
         Store.interacted(with: built)
+        // The page's own player told too, through its media session, as the
+        // keyboard's ⏯ tells it (the fork's fix): it then knows it is paused,
+        // and doesn't start again on its own once the suspension lifts.
+        Playback.ask(built, Playback.pause) { _ in }
         for frame in media.frames {
             built.evaluateJavaScript(Player.still, in: frame, in: Web.world) { _ in }
         }
@@ -3087,6 +3118,8 @@ final class Tab: ObservableObject, Identifiable, HandsKeysBack {
             suspended = false
             built.setAllMediaPlaybackSuspended(false) {}
         }
+        // Its player told to go on, as it was told to stop (still).
+        Playback.ask(built, Playback.play) { _ in }
         for frame in media.frames {
             built.evaluateJavaScript(Player.again, in: frame, in: Web.world) { _ in }
         }
@@ -5414,5 +5447,26 @@ enum Armed {
         let script = WKUserScript(source: source, injectionTime: time, forMainFrameOnly: mainFrameOnly, in: world)
         made[place] = (source, script)
         return script
+    }
+}
+
+/// The page's player, told to stop or to go on: what the keyboard's ⏯ and
+/// Control Centre tell it. WebKit takes that through the page's media
+/// session where the page has one, so the player hears it as its own pause.
+/// The names sit one call down from the public framework and are asked for
+/// first; the answer is whether there was a player to tell, and no where
+/// WebKit hasn't the name at all. (From the fork: 95b9d89c.)
+enum Playback {
+    static let pause = "_pauseNowPlayingMediaSession:"
+    static let play = "_playPredominantOrNowPlayingMediaSession:"
+
+    @MainActor static func ask(_ web: WKWebView, _ name: String, then: @escaping (Bool) -> Void) {
+        let selector = NSSelectorFromString(name)
+        guard web.responds(to: selector) else { then(false); return }
+        let answer: @convention(block) (Bool) -> Void = { told in
+            DispatchQueue.main.async { then(told) }
+        }
+        typealias Ask = @convention(c) (AnyObject, Selector, @convention(block) (Bool) -> Void) -> Void
+        unsafeBitCast(web.method(for: selector), to: Ask.self)(web, selector, answer)
     }
 }

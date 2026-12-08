@@ -460,6 +460,14 @@ final class Browser: NSObject, ObservableObject {
             if folded != oldValue, !isPopup { Browsers.saveSoon() }
         }
     }
+    /// The tabs with the camera, microphone, screen or location
+    /// (CaptureCorner.swift), in the order they are in the row.
+    @Published private(set) var capturing: [Tab.ID] = []
+    var capturingTabs: [Tab] { capturing.compactMap { id in tabs.first { $0.id == id } } }
+    func recountCapture() {
+        let now = tabs.filter(\.onAir).map(\.id)
+        if now != capturing { capturing = now }
+    }
     @Published var peeking = false {
         // Going back in, the column still lies over the page while it
         // slides, and the page under it hears nothing until it has gone
@@ -9610,6 +9618,8 @@ final class Browser: NSObject, ObservableObject {
         // prepared again listens once.
         tab.subscriptions.removeAll()
         armSwipeClose(tab)
+        // The camera corner hears what each tab holds (CaptureCorner.swift).
+        tab.onCapture = { [weak self] _ in self?.recountCapture() }
         // With two pages up, the keys going to the other one — Tab walked
         // past the last field of this one — make it the focused page, so the
         // outline, ⌘L and the site card follow what is being typed into.
@@ -12181,6 +12191,7 @@ extension Browser: WKNavigationDelegate, WKUIDelegate {
         }
         tab.failure = nil
         tab.typing = false
+        tab.forgetDevices()
         // Whatever you last set this site to, before it draws a single frame
         // at the wrong size.
         tab.applyRememberedZoom()

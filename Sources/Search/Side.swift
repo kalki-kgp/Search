@@ -163,7 +163,7 @@ struct SideBar: View {
     /// three doors under it.
     private var top: CGFloat {
         !icons ? Metrics.strip + (helmBelow ? SideBar.helmRow : 0)
-            : !strip ? lightsBand + (prefs.toolbar || titled ? 0 : Metrics.helmDoors(prefs) + 8)
+            : !strip ? lightsBand + (prefs.toolbar || titled ? 0 : Metrics.helmDoors(prefs) + 4 + 26 + 8)
             : lightsBand + (stripUp ? stackedDoors : 0)
     }
     private var innerEdge: Alignment { onRight ? .leading : .trailing }
@@ -182,7 +182,7 @@ struct SideBar: View {
     private var helmBelow: Bool { !icons && SideBar.helmBelow(width, lightsAway: browser.lightsAway, prefs: prefs) }
     /// What of the lights' row back, forward and reload take: nothing, gone
     /// down to their own row.
-    private var rowHelm: CGFloat { helmBelow ? 0 : Metrics.helm(prefs) }
+    private var rowHelm: CGFloat { helmBelow ? 0 : Metrics.helm(prefs) + SideBar.corner }
 
     /// What is left of the lights' row right of back, forward and reload.
     private var beyondHelm: CGFloat { SideBar.beyondHelm(width, lightsAway: browser.lightsAway, fold: fold, prefs: prefs) }
@@ -254,18 +254,20 @@ struct SideBar: View {
     /// to move.
     @MainActor static func helmBelow(_ width: CGFloat, lightsAway: Bool, prefs: Preferences) -> Bool {
         let doors = Metrics.helmDoors(prefs)
-        return !lightsAway && doors > 0 && width - 20 - doors < lightsBeside
+        return !lightsAway && doors > 0 && width - 20 - doors - corner < lightsBeside
     }
+    /// The permissions button beside the doors (CaptureCorner), and its air.
+    static let corner: CGFloat = CaptureCorner.width + 4
     /// Back, forward and reload's doors as the lights' row has them: none
     /// when they have gone down under it.
     @MainActor static func rowHelmDoors(_ width: CGFloat, lightsAway: Bool, prefs: Preferences) -> CGFloat {
-        helmBelow(width, lightsAway: lightsAway, prefs: prefs) ? 0 : Metrics.helmDoors(prefs)
+        helmBelow(width, lightsAway: lightsAway, prefs: prefs) ? 0 : Metrics.helmDoors(prefs) + corner
     }
 
     /// `prefs`: back, forward and reload as Settings leaves them (idea 815).
     @MainActor static func beyondHelm(_ width: CGFloat, lightsAway: Bool, fold: Bool = false, prefs: Preferences) -> CGFloat {
         width - 20 - lights(width, lightsAway: lightsAway, fold: fold, prefs: prefs) - foldDoor(fold)
-            - (helmBelow(width, lightsAway: lightsAway, prefs: prefs) ? 0 : Metrics.helm(prefs))
+            - (helmBelow(width, lightsAway: lightsAway, prefs: prefs) ? 0 : Metrics.helm(prefs) + corner)
     }
     /// The room left of the fold door, or of back, forward and reload, for
     /// the window's buttons: what the row has after the doors, up to
@@ -351,6 +353,7 @@ struct SideBar: View {
                         HStack(spacing: 0) {
                             Color.clear.frame(width: browser.lightsAway ? 0 : Metrics.sideLights)
                             if !prefs.toolbar { Helm(browser: browser).transition(.opacity) }
+                            CaptureCorner(browser: browser).padding(.leading, 4)
                             Spacer(minLength: 0)
                         }
                         .frame(height: lightsBand)
@@ -363,8 +366,12 @@ struct SideBar: View {
                             foot
                         } else if !strip, !prefs.toolbar {
                             Helm(browser: browser, vertical: true)
-                                .padding(.bottom, 8)
+                                .padding(.bottom, 4)
                                 .transition(.opacity)
+                            // What pages may use (CaptureCorner.swift), under the doors.
+                            CaptureCorner(browser: browser)
+                                .frame(width: Metrics.iconColumn - 20)
+                                .padding(.bottom, 8)
                         }
                     }
                 } else {
@@ -379,6 +386,8 @@ struct SideBar: View {
                         // or down to its own row under the lights: it fades
                         // between the two as the rows move.
                         if !prefs.toolbar, !helmBelow { Helm(browser: browser).transition(.opacity) }
+                        // What pages may use, and who is using it (CaptureCorner.swift).
+                        if !helmBelow { CaptureCorner(browser: browser).padding(.leading, 4) }
                         Spacer(minLength: 0)
                     }
                     .frame(height: Metrics.strip)
@@ -407,6 +416,7 @@ struct SideBar: View {
                     if helmBelow {
                         HStack(spacing: 0) {
                             Helm(browser: browser)
+                            CaptureCorner(browser: browser).padding(.leading, 4)
                             Spacer(minLength: 0)
                         }
                         .frame(height: SideBar.helmRow, alignment: .top)

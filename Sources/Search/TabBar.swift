@@ -30,6 +30,24 @@ struct TabBar: View {
     @State private var looseFrames = LooseFrames()
     /// A tab of the run is being carried along it (see Carried).
     @State private var carrying = false
+    /// The tab under the pointer, grown to full width while the rest give
+    /// it room (the fork's hover-grow), and the picture of it shown below
+    /// once the pointer rests there (`wantPeek`).
+    @State private var hovered: Tab.ID?
+    @State private var peek: Peek?
+    @State private var peekFrame: CGRect = .zero
+    @State private var tickets = HoverTickets()
+
+    private struct Peek: Equatable {
+        let id: Tab.ID
+        let image: NSImage?
+    }
+
+    /// Not state: bumping them shouldn't redraw the row.
+    private final class HoverTickets {
+        var hover = 0
+        var peek = 0
+    }
     /// The plus only comes out when the pointer is in the row.
     @State private var nearby = false
     @State private var plussed = false
@@ -88,6 +106,8 @@ struct TabBar: View {
                 HStack(spacing: Metrics.tabGap) {
                     // Back, forward and reload by the lights, when asked.
                     if browser.prefs.navigationLeft, browser.prefs.helmDoors > 0 { Helm(browser: browser) }
+                    // What pages may use, and who is using it (CaptureCorner.swift).
+                    CaptureCorner(browser: browser)
                     // The space on screen, first, when there are spaces.
                     // Above the tabs, for the name it shows over them a moment
                     // after a switch.
@@ -311,6 +331,19 @@ struct TabBar: View {
                 .padding(.leading, lights)
                 .padding(.trailing, 12)
                 .coordinateSpace(name: "strip")
+                .onPreferenceChange(HoverFrame.self) { peekFrame = $0 }
+                // The hovered tab's picture, below it over the page, never
+                // in the way of a click.
+                .overlay(alignment: .topLeading) {
+                    if let peek, let tab = browser.tabs.first(where: { $0.id == peek.id }) {
+                        TabPeek(tab: tab, image: peek.image)
+                            .offset(x: min(max(8, peekFrame.midX - TabPeek.width / 2), geo.size.width - TabPeek.width - 8),
+                                    y: peekFrame.maxY + 8)
+                            .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .top)))
+                            .allowsHitTesting(false)
+                    }
+                }
+                .animation(Motion.quick, value: peek)
 
                 // Above the tabs is title bar too. The run's scroll view is
                 // AppKit's and reaches up into the title bar however short
@@ -359,6 +392,11 @@ struct TabBar: View {
         }
         .animation(Motion.quick, value: landing)
         .animation(Motion.glide, value: browser.activeID)
+        // Gone to: the tab's picture goes, its page is there.
+        .onChange(of: browser.activeID) { _, _ in
+            tickets.peek += 1
+            peek = nil
+        }
         // The row makes room for the field on the same spring as everything
         // else. Without this the widths changed between one frame and the next
         // and the tabs appeared to jump aside.
@@ -492,9 +530,12 @@ struct TabBar: View {
                         band: TabGroup? = nil, last: Bool = false) -> some View {
         let pair = browser.prefs.splitView ? browser.split(for: tab) : nil
         let isPairRepresentative = pair?.left == tab.id
+        let grow = growth(each: each)
+        let own = tab.pin != nil || grow == nil ? each : (tab.id == hovered ? grow!.grown : grow!.others)
         return rowItem(tab, in: browser.tabs, splits: browser.splits, activeID: browser.activeID,
-                       width: each, room: strip - lights - leading - 12,
-                       height: Metrics.strip, interactive: true, pill: pill)
+                       width: own, room: strip - lights - leading - 12,
+                       height: Metrics.strip, interactive: true, pill: pill,
+                       onHover: { hover(tab.id, $0) })
             .background {
                 if browser.prefs.splitView && !isPairRepresentative {
                     SplitDropZone(browser: browser, tab: tab, kind: .strip)
@@ -542,7 +583,8 @@ struct TabBar: View {
         room: CGFloat,
         height: CGFloat,
         interactive: Bool,
-        pill: Namespace.ID
+        pill: Namespace.ID,
+        onHover: ((Bool) -> Void)? = nil
     ) -> some View {
         let pair = browser.prefs.splitView ? splits.first(where: { $0.left == tab.id }) : nil
         let pages = pair.map { pair in pair.tabs.compactMap { id in tabs.first { $0.id == id } } } ?? []
@@ -558,7 +600,80 @@ struct TabBar: View {
         } else {
             TabPill(browser: browser, prefs: browser.prefs, tab: tab,
                     live: tab.id == activeID, width: width, room: room, pill: pill,
-                    close: interactive ? { hold(width); browser.close(tab) } : {})
+                    close: interactive ? { hold(width); browser.close(tab) } : {}, onHover: onHover)
+        }
+    }
+
+    /// The hovered tab's width and every other loose tab's: they keep the
+    /// length they had between them, so nothing past the run moves and the
+    /// pointer stays inside the tab it grew. Only while the tabs are
+    /// squeezed, never while one is carried, typed in, or a split is in the
+    /// row (a pair is laid out by rules of its own). From the fork.
+    private func growth(each base: CGFloat) -> (grown: CGFloat, others: CGFloat)? {
+        guard let id = hovered, !carrying, browser.editingTab == nil,
+              !(browser.prefs.splitView && !browser.splits.isEmpty),
+              browser.displayedTabs.contains(where: { $0.id == id && $0.pin == nil })
+        else { return nil }
+        let shown = browser.prefs.usesTabGroups
+            ? browser.displayedTabs.filter { $0.pin == nil && browser.group(of: $0) == nil }
+                + browser.tabGroups.flatMap { browser.visibleTabs(in: $0) }
+            : browser.displayedTabs.filter { $0.pin == nil }
+        guard shown.contains(where: { $0.id == id }) else { return nil }
+        let loose = CGFloat(shown.count)
+        guard base < Metrics.tabWidth - 0.5, loose > 1 else { return nil }
+        let length = loose * base
+        // Titled tabs keep a title's worth; marks can go smaller.
+        let floor: CGFloat = base < Metrics.tabTitled ? 20 : 48
+        let grown = min(Metrics.tabWidth, length - (loose - 1) * floor)
+        guard grown > base + 1 else { return nil }
+        return (grown, (length - grown) / (loose - 1))
+    }
+
+    /// Moving from one tab to the next crosses a two-point gap; letting go
+    /// waits a beat so the row doesn't collapse and regrow in between.
+    private func hover(_ id: Tab.ID, _ on: Bool) {
+        tickets.hover += 1
+        // A tab being carried keeps the width it was picked up at.
+        if on && NSEvent.pressedMouseButtons & 1 != 0 { return }
+        wantPeek(on ? id : nil, leaving: id)
+        if on {
+            if hovered != id { withAnimation(Motion.glide) { hovered = id } }
+        } else if hovered == id {
+            let ticket = tickets.hover
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                guard ticket == tickets.hover else { return }
+                withAnimation(Motion.glide) { hovered = nil }
+            }
+        }
+    }
+
+    /// The picture comes after half a second's rest on a tab, and at once
+    /// when one is already up and the pointer moves along to the next. It is
+    /// asked for then and only for that tab: nothing is taken ahead of time
+    /// or kept once it's gone. The tab you're on has none: its page is there.
+    private func wantPeek(_ id: Tab.ID?, leaving: Tab.ID) {
+        tickets.peek += 1
+        let ticket = tickets.peek
+        guard let id else {
+            guard peek?.id == leaving || peek == nil else { return }
+            // A beat's grace, so crossing the gap to the next tab keeps it up.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                guard ticket == tickets.peek else { return }
+                peek = nil
+            }
+            return
+        }
+        guard id != browser.activeID, !carrying, browser.editingTab == nil,
+              let tab = browser.tabs.first(where: { $0.id == id }) else {
+            peek = nil
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + (peek == nil ? 0.5 : 0)) {
+            guard ticket == tickets.peek else { return }
+            tab.preview(width: TabPeek.width) { image in
+                guard ticket == tickets.peek, id != browser.activeID else { return }
+                peek = Peek(id: id, image: image)
+            }
         }
     }
 
@@ -703,8 +818,11 @@ struct TabBar: View {
     /// What the space's dot takes before the tabs, when there are spaces.
     /// With a button per space, nothing: they are among the doors at the
     /// far end (SpaceButtons), measured with them.
+    /// What goes before the tabs: the permissions button (CaptureCorner),
+    /// and the space's dot when there are spaces.
     private var dot: CGFloat {
-        browser.showsSpaces && !browser.prefs.showsSpaceButtons ? SpaceDot.width + Metrics.tabGap : 0
+        (browser.showsSpaces && !browser.prefs.showsSpaceButtons ? SpaceDot.width + Metrics.tabGap : 0)
+            + CaptureCorner.width + Metrics.tabGap
     }
 
     /// Every loose tab is the same width, so the cross is always in the same
@@ -977,6 +1095,8 @@ private struct TabPill: View, Equatable {
     let room: CGFloat
     let pill: Namespace.ID
     let close: () -> Void
+    /// Told when the pointer comes and goes (the row's hover-grow, TabPeek).
+    let onHover: ((Bool) -> Void)?
     /// Its address being typed in the pill.
     private let editing: Bool
     /// Its letter being changed, pinned.
@@ -986,7 +1106,8 @@ private struct TabPill: View, Equatable {
     private let refusals: Int
 
     init(browser: Browser, prefs: Preferences, tab: Tab, live: Bool, width: CGFloat, room: CGFloat,
-         pill: Namespace.ID, close: @escaping () -> Void) {
+         pill: Namespace.ID, close: @escaping () -> Void, onHover: ((Bool) -> Void)? = nil) {
+        self.onHover = onHover
         self.browser = browser
         self.prefs = prefs
         self.tab = tab
@@ -1171,7 +1292,18 @@ private struct TabPill: View, Equatable {
         })
         .modifier(ModifiedTabClick(browser: browser, tab: tab, enabled: !editing))
         .overlay { MiddleClick(act: close) }
-        .onHover { hovering = $0 }
+        .onHover { on in
+            hovering = on
+            onHover?(on)
+        }
+        // Only the tab under the pointer says where it is, for its picture.
+        .background {
+            if hovering, onHover != nil {
+                GeometryReader { box in
+                    Color.clear.preference(key: HoverFrame.self, value: box.frame(in: .named("strip")))
+                }
+            }
+        }
         // The dwell starts again each time the tab becomes the one you're
         // on: picked by a click, the pointer is on it already.
         .task(id: compact && live && hovering) {
@@ -2943,5 +3075,61 @@ struct PinField: NSViewRepresentable {
             let browser = browser
             DispatchQueue.main.async { browser.endPinEdit() }
         }
+    }
+}
+
+/// Where the tab under the pointer is, in the strip's own coordinates.
+private struct HoverFrame: PreferenceKey {
+    static let defaultValue: CGRect = .zero
+    static func reduce(value: inout CGRect, nextValue: () -> CGRect) {
+        let next = nextValue()
+        if next != .zero { value = next }
+    }
+}
+
+/// The tab under the pointer, pictured below it: its page as it was last
+/// drawn, its title, and where it is. (From the fork: a855959d.)
+private struct TabPeek: View {
+    static let width: CGFloat = 260
+
+    @ObservedObject var tab: Tab
+    let image: NSImage?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ZStack {
+                Palette.wash
+                if let image {
+                    Image(nsImage: image)
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                        .frame(width: Self.width, height: Self.width * 0.6, alignment: .top)
+                } else {
+                    Mark(icon: tab.icon, letter: tab.monogram, size: 24, dim: tab.asleep)
+                }
+            }
+            .frame(width: Self.width, height: Self.width * 0.6)
+            .clipped()
+            VStack(alignment: .leading, spacing: 2) {
+                Text(tab.label)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Palette.ink)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                if let host = tab.address?.host() {
+                    Text(host)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Palette.muted)
+                        .lineLimit(1)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+        }
+        .frame(width: Self.width, alignment: .leading)
+        .background(Palette.ground)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Palette.hairline))
+        .shadow(color: .black.opacity(0.16), radius: 18, y: 8)
     }
 }
