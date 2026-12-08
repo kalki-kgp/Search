@@ -3073,16 +3073,19 @@ final class Tab: ObservableObject, Identifiable, HandsKeysBack {
         guard noisy, let built else { return }
         stilled = true
         Store.interacted(with: built)
-        // The page's own player told too, through its media session, as the
-        // keyboard's ⏯ tells it (the fork's fix): it then knows it is paused,
-        // and doesn't start again on its own once the suspension lifts.
-        Playback.ask(built, Playback.pause) { _ in }
         for frame in media.frames {
             built.evaluateJavaScript(Player.still, in: frame, in: Web.world) { _ in }
         }
         built.evaluateJavaScript(Player.still, in: nil, in: Web.world) { [weak self] _ in
-            // Played again or gone in the meantime: nothing to suspend.
-            guard let self, self.built === built, self.stilled, !self.suspended else { return }
+            // The page's own player told too, through its media session, as
+            // the keyboard's ⏯ tells it (the fork's fix): it then knows it is
+            // paused, and doesn't start again on its own. After the script
+            // has remembered what played: told first, it found nothing
+            // playing to bring back.
+            // Played again or gone in the meantime: nothing to tell or suspend.
+            guard let self, self.built === built, self.stilled else { return }
+            Playback.ask(built, Playback.pause) { _ in }
+            guard !self.suspended else { return }
             self.suspended = true
             built.setAllMediaPlaybackSuspended(true) {}
         }
