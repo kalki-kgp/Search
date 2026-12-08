@@ -3118,12 +3118,15 @@ final class Tab: ObservableObject, Identifiable, HandsKeysBack {
             suspended = false
             built.setAllMediaPlaybackSuspended(false) {}
         }
-        // Its player told to go on, as it was told to stop (still).
-        Playback.ask(built, Playback.play) { _ in }
         for frame in media.frames {
             built.evaluateJavaScript(Player.again, in: frame, in: Web.world) { _ in }
         }
-        built.evaluateJavaScript(Player.again, in: nil, in: Web.world) { _ in }
+        built.evaluateJavaScript(Player.again, in: nil, in: Web.world) { _ in
+            // Its player told to go on, as it was told to stop (still):
+            // after the media is back as it was, sound included, so the
+            // session's play doesn't start it first and leave it muted.
+            Playback.ask(built, Playback.play) { _ in }
+        }
     }
 
     /// The player's pause given up — put away with its cross, the tab gone
