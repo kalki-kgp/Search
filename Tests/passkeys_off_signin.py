@@ -126,11 +126,26 @@ def entitled_build():
     return "com.apple.developer.web-browser.public-key-credential" in out
 
 
+def lender_here():
+    """Whether a Chromium browser with Apple's entitlement is installed for
+    Search to sign through (Lender.swift): a build without the entitlement
+    then counts as one that can do passkeys (Preferences.init)."""
+    import glob, os
+    for app in glob.glob("/Applications/*.app"):
+        exe = os.path.basename(app)[:-4]
+        if not os.path.isdir(f"{app}/Contents/Frameworks/{exe} Framework.framework"):
+            continue
+        out = subprocess.run(["codesign", "-d", "--entitlements", ":-", app], capture_output=True, text=True).stdout
+        if "com.apple.developer.web-browser.public-key-credential" in out:
+            return True
+    return False
+
+
 def run(t, port, offered):
     label = "on" if offered else "off"
     # "passkeys.for" names the kind of build, so the switch is kept as set
     # here rather than reset for it.
-    kind = entitled_build()
+    kind = entitled_build() or lender_here()
     sv.setup(**{"passkeys": offered, "passkeys.for": kind, "passkeys.entitled": kind})
     sv.launch()
     try:
