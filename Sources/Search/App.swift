@@ -55,6 +55,12 @@ struct SearchApp: App {
         // pages; its own fields aren't sign-in forms. Registered, so kept
         // in memory only: a `defaults write` still wins.
         UserDefaults.standard.register(defaults: ["NSAutoFillHeuristicsEnabled": false])
+        // Started again by itself to compile Brave's lists (see
+        // ShieldLists.swift): do that, and go, before any window exists.
+        let arguments = CommandLine.arguments
+        if let flag = arguments.firstIndex(of: "--compile-shield") {
+            BraveLists.compileAndExit(Array(arguments[(flag + 1)...]))
+        }
         // Settings › General › Start with a fresh window: the files are cut
         // down before any window reads its row from them.
         if Store.settings.bool(forKey: Preferences.freshKey) {

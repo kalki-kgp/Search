@@ -31,7 +31,7 @@ enum Web {
         for name in [ScrollRelay.name, VeilRelay.name, FormRelay.name, ImageRelay.name, MediaKeys.name,
                      StoreRelay.name, PasskeyRelay.name, MiddleRelay.name, IconRelay.name, PopupGestureRelay.name, DuskRelay.name,
                      TranslateRelay.name, PageDrafts.name, MeetPiPRelay.name, SelectionRelay.name, YouTubeAmbient.name,
-                     CardRelay.name] {
+                     CardRelay.name, ShieldRelay.name] {
             controller.removeScriptMessageHandler(forName: name, contentWorld: world)
             controller.removeScriptMessageHandler(forName: name, contentWorld: .page)
         }
@@ -1468,6 +1468,7 @@ final class Tab: ObservableObject, Identifiable, HandsKeysBack {
         controller.add(middles, contentWorld: Web.world, name: MiddleRelay.name)
         controller.add(dusk, contentWorld: Web.world, name: DuskRelay.name)
         controller.add(translateRelay, contentWorld: Web.world, name: TranslateRelay.name)
+        controller.addScriptMessageHandler(ShieldRelay.shared, contentWorld: Web.world, name: ShieldRelay.name)
         meetPiP.tab = self
         controller.add(meetPiP, contentWorld: Web.world, name: MeetPiPRelay.name)
         PopupGestureRelay.install(on: controller)
@@ -1761,6 +1762,9 @@ final class Tab: ObservableObject, Identifiable, HandsKeysBack {
         add(YouTubeAmbient.script, .atDocumentStart, mainFrameOnly: true, in: Web.world)
         // The few sites whose ad-blocker test Shield answers (AdWalls.swift).
         scripts += AdWalls.scripts(for: Dusk.host(of: url ?? pageAddress))
+        // Brave's lists: the generic-rule watcher, and the site's scriptlets
+        // and procedural filters where it has any (ShieldLists.swift).
+        scripts += BraveLists.shared.scripts(for: (url ?? pageAddress)?.host())
         if !css.isEmpty {
             add(Veiling.style(css), .atDocumentStart, mainFrameOnly: true, in: Web.world)
         }

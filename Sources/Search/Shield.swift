@@ -7,6 +7,9 @@ import WebKit
 // A content rule list is enforced inside WebKit's networking, before a request
 // is made and before a stylesheet is applied, so this costs nothing at run time
 // in the way a JavaScript blocker does.
+//
+// Under it, Brave's lists (ShieldLists.swift): their rule lists go on every
+// controller with the built-in one, and come off with it.
 
 @MainActor
 final class Shield: ObservableObject {
@@ -43,7 +46,7 @@ final class Shield: ObservableObject {
     /// Runs `load` now, or, while the list is being prepared, once it is
     /// ready, compiling it failed, or a second has passed.
     func whenReady(_ load: @escaping () -> Void) {
-        guard !settled, enabled, preparing || restoringCustomFilters else { return load() }
+        guard !settled, enabled, preparing || restoringCustomFilters || BraveLists.shared.loading else { return load() }
         if held.isEmpty {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
                 MainActor.assumeIsolated { self?.release() }
@@ -59,7 +62,14 @@ final class Shield: ObservableObject {
     }
 
     private func releaseIfReady() {
-        if !preparing && !restoringCustomFilters { release() }
+        if !preparing && !restoringCustomFilters && !BraveLists.shared.loading { release() }
+    }
+
+    /// Brave's lists are back from disk, or newer ones are compiled: every
+    /// open tab gets them, and the first loads stop waiting.
+    func braveListsChanged() {
+        apply()
+        releaseIfReady()
     }
 
     private func release() {
@@ -122,6 +132,7 @@ final class Shield: ObservableObject {
         var host: String?
         var builtIn: WKContentRuleList?
         var custom: [WKContentRuleList] = []
+        var brave: [WKContentRuleList] = []
     }
 
     private let pages = NSMapTable<WKUserContentController, Page>.weakToStrongObjects()
@@ -138,6 +149,12 @@ final class Shield: ObservableObject {
     private func set(_ controller: WKUserContentController, page: Page, on: Bool) {
         let builtIn = on ? list : nil
         let custom = on ? customLists : []
+        let brave = on ? BraveLists.shared.lists : []
+        if !page.brave.elementsEqual(brave, by: { $0 === $1 }) {
+            page.brave.forEach { controller.remove($0) }
+            brave.forEach { controller.add($0) }
+            page.brave = brave
+        }
         if page.builtIn !== builtIn {
             if let old = page.builtIn { controller.remove(old) }
             if let builtIn { controller.add(builtIn) }
